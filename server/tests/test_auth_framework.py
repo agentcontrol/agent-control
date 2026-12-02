@@ -318,7 +318,10 @@ async def test_complete_binding_target_preserves_unexpected_upstream_rejection()
         await provider.authorize(
             _build_request(),
             Operation.CONTROL_BINDINGS_READ,
-            {"target_type": "log_stream", "target_id": "stream-42"},
+            {
+                "target_type": "log_stream",
+                "target_id": "550e8400-e29b-41d4-a716-446655440000",
+            },
         )
 
     # Then: the upstream contract failure keeps its existing 502 signal.
