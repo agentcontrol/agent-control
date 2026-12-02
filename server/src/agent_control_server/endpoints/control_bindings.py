@@ -22,7 +22,6 @@ from agent_control_models.server import (
     UpsertControlBindingResponse,
 )
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import UUID4, TypeAdapter, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth_framework import Operation, Principal, get_authorizer, require_operation
@@ -37,8 +36,6 @@ router = APIRouter(prefix="/control-bindings", tags=["control-bindings"])
 
 _DEFAULT_LIST_LIMIT = 20
 _MAX_LIST_LIMIT = 100
-_TARGET_ID_ADAPTER: TypeAdapter[UUID4] = TypeAdapter(UUID4)
-_VALID_BINDING_TARGET_TYPES = frozenset({"log_stream", "agent_stream"})
 
 
 async def _binding_body_context(request: Request) -> dict[str, Any]:
@@ -78,26 +75,6 @@ async def _binding_list_context(request: Request) -> dict[str, Any]:
     target_id = request.query_params.get("target_id")
     if target_type is None and target_id is None:
         return {}
-    if target_type is None or target_id is None:
-        raise APIValidationError(
-            error_code=ErrorCode.VALIDATION_ERROR,
-            detail="target_type and target_id must be provided together.",
-            hint="Pass both target_type and target_id query parameters.",
-        )
-    if target_type not in _VALID_BINDING_TARGET_TYPES:
-        raise APIValidationError(
-            error_code=ErrorCode.VALIDATION_ERROR,
-            detail="target_type must be either 'log_stream' or 'agent_stream'.",
-            hint="Use one of the supported target_type values: log_stream, agent_stream.",
-        )
-    try:
-        _TARGET_ID_ADAPTER.validate_python(target_id)
-    except ValidationError as exc:
-        raise APIValidationError(
-            error_code=ErrorCode.VALIDATION_ERROR,
-            detail="target_id must be a valid UUID version 4.",
-            hint="Pass target_id as a UUID-formatted version 4 identifier.",
-        ) from exc
     return {"target_type": target_type, "target_id": target_id}
 
 

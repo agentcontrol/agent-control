@@ -54,6 +54,7 @@ from agent_control_models.errors import ErrorCode, ErrorReason
 from fastapi import Request
 from prometheus_client import Counter, Histogram
 from pydantic import (
+    UUID4,
     BaseModel,
     ConfigDict,
     Field,
@@ -91,6 +92,8 @@ _AUTH_UPSTREAM_ATTEMPT_DURATION = Histogram(
     ("operation", "outcome"),
 )
 _JSON_OBJECT_ADAPTER: TypeAdapter[JSONObject] = TypeAdapter(JSONObject)
+_TARGET_ID_ADAPTER: TypeAdapter[UUID4] = TypeAdapter(UUID4)
+_VALID_BINDING_TARGET_TYPES = frozenset({"log_stream", "agent_stream"})
 
 # Upstream rejection bodies can be arbitrarily long. Bound decoding as well as
 # logged output, and report the total when a parsed list is truncated.
@@ -373,7 +376,8 @@ class HttpUpstreamAuthProvider(RequestAuthorizer):
             self._config.binding_list_requires_target
             and operation == Operation.CONTROL_BINDINGS_READ
         ):
-            if complete_target_context(context, max_length=None) is None:
+            target_context = complete_target_context(context, max_length=None)
+            if target_context is None:
                 raise APIValidationError(
                     error_code=ErrorCode.VALIDATION_ERROR,
                     detail=(
@@ -384,6 +388,23 @@ class HttpUpstreamAuthProvider(RequestAuthorizer):
                         "Add control_id only as a filter within that target."
                     ),
                 )
+            if target_context["target_type"] not in _VALID_BINDING_TARGET_TYPES:
+                raise APIValidationError(
+                    error_code=ErrorCode.VALIDATION_ERROR,
+                    detail="target_type must be either 'log_stream' or 'agent_stream'.",
+                    hint=(
+                        "Use one of the supported target_type values: "
+                        "log_stream, agent_stream."
+                    ),
+                )
+            try:
+                _TARGET_ID_ADAPTER.validate_python(target_context["target_id"])
+            except ValidationError as exc:
+                raise APIValidationError(
+                    error_code=ErrorCode.VALIDATION_ERROR,
+                    detail="target_id must be a valid UUID version 4.",
+                    hint="Pass target_id as a UUID-formatted version 4 identifier.",
+                ) from exc
         headers = self._forward_headers(request)
         payload: dict[str, Any] = {"operation": operation.value}
         if context:
