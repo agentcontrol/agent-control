@@ -19,7 +19,7 @@ from typing import Any
 
 from agent_control_models.errors import ErrorCode, ErrorReason, ValidationErrorItem
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import UUID4, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from ..auth_framework import Operation, Principal, require_operation
 from ..auth_framework.config import runtime_auth_config
@@ -33,6 +33,8 @@ from ..logging_utils import get_logger
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 _logger = get_logger(__name__)
+_VALID_EXCHANGE_TARGET_TYPES = frozenset({"log_stream", "agent_stream"})
+_TARGET_ID_ADAPTER: TypeAdapter[UUID4] = TypeAdapter(UUID4)
 
 
 def _log_hash(value: str) -> str:
@@ -45,9 +47,9 @@ class RuntimeTokenExchangeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     target_type: str = Field(
-        ..., description="Opaque target kind (e.g., ``session``).", min_length=1
+        ..., description="Target kind: ``log_stream`` or ``agent_stream``.", min_length=1
     )
-    target_id: str = Field(..., description="Opaque target identifier.", min_length=1)
+    target_id: str = Field(..., description="Target UUID version 4.", min_length=1)
 
 
 class RuntimeTokenExchangeResponse(BaseModel):
@@ -70,9 +72,7 @@ def _exchange_body_validation_error() -> APIValidationError:
     )
 
 
-def _validate_exchange_target_field(
-    body: dict[str, Any], field: str
-) -> ValidationErrorItem | None:
+def _validate_exchange_target_field(body: dict[str, Any], field: str) -> ValidationErrorItem | None:
     if field not in body:
         return ValidationErrorItem(
             resource="Request",
@@ -100,7 +100,7 @@ def _validate_exchange_target_field(
 
 
 async def _exchange_context(request: Request) -> dict[str, Any]:
-    """Validate and surface target identifiers before authorization.
+    """Validate and surface supported target identifiers before authorization.
 
     The endpoint model validates these fields again when binding the request.
     This early check is intentional: an authorization provider must never
@@ -123,11 +123,40 @@ async def _exchange_context(request: Request) -> dict[str, Any]:
         if error is not None:
             field_errors.append(error)
 
+    target_type = body.get("target_type")
+    if (
+        isinstance(target_type, str)
+        and target_type
+        and target_type not in _VALID_EXCHANGE_TARGET_TYPES
+    ):
+        field_errors.append(
+            ValidationErrorItem(
+                resource="Request",
+                field="target_type",
+                code="enum",
+                message="Input should be 'log_stream' or 'agent_stream'",
+            )
+        )
+
+    target_id = body.get("target_id")
+    if isinstance(target_id, str) and target_id:
+        try:
+            _TARGET_ID_ADAPTER.validate_python(target_id)
+        except ValidationError:
+            field_errors.append(
+                ValidationErrorItem(
+                    resource="Request",
+                    field="target_id",
+                    code="uuid_parsing",
+                    message="Input should be a valid UUID version 4",
+                )
+            )
+
     if field_errors:
         raise APIValidationError(
             error_code=ErrorCode.VALIDATION_ERROR,
             detail="Invalid runtime token target context.",
-            hint="Check the errors array for invalid target fields.",
+            hint=("Use target_type 'log_stream' or 'agent_stream' and a UUID version 4 target_id."),
             errors=field_errors,
         )
 
