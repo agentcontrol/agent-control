@@ -365,29 +365,6 @@ class HttpUpstreamAuthProvider(RequestAuthorizer):
         operation: Operation,
         context: dict[str, Any] | None = None,
     ) -> Principal:
-        if operation == Operation.RUNTIME_TOKEN_EXCHANGE:
-            target_context = complete_target_context(context)
-            if target_context is None:
-                raise APIValidationError(
-                    error_code=ErrorCode.VALIDATION_ERROR,
-                    detail="target_type and target_id must both be provided.",
-                    hint="Pass both target_type and target_id in the request body.",
-                )
-            if target_context["target_type"] not in _VALID_TARGET_TYPES:
-                raise APIValidationError(
-                    error_code=ErrorCode.VALIDATION_ERROR,
-                    detail="target_type must be either 'log_stream' or 'agent_stream'.",
-                    hint=("Use one of the supported target_type values: log_stream, agent_stream."),
-                )
-            try:
-                _TARGET_ID_ADAPTER.validate_python(target_context["target_id"])
-            except ValidationError as exc:
-                raise APIValidationError(
-                    error_code=ErrorCode.VALIDATION_ERROR,
-                    detail="target_id must be a valid UUID version 4.",
-                    hint="Pass target_id as a UUID-formatted version 4 identifier.",
-                ) from exc
-
         if (
             self._config.binding_list_requires_target
             and operation == Operation.CONTROL_BINDINGS_READ

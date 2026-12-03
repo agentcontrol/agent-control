@@ -19,7 +19,7 @@ from typing import Any
 
 from agent_control_models.errors import ErrorCode, ErrorReason, ValidationErrorItem
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import UUID4, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from ..auth_framework import Operation, Principal, require_operation
 from ..auth_framework.config import runtime_auth_config
@@ -33,6 +33,8 @@ from ..logging_utils import get_logger
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 _logger = get_logger(__name__)
+_TARGET_ID_ADAPTER: TypeAdapter[UUID4] = TypeAdapter(UUID4)
+_VALID_TARGET_TYPES = frozenset({"log_stream", "agent_stream"})
 
 
 def _log_hash(value: str) -> str:
@@ -120,6 +122,28 @@ async def _exchange_context(request: Request) -> dict[str, Any]:
         error = _validate_exchange_target_field(body, field)
         if error is not None:
             field_errors.append(error)
+
+    if not field_errors:
+        if body["target_type"] not in _VALID_TARGET_TYPES:
+            field_errors.append(
+                ValidationErrorItem(
+                    resource="Request",
+                    field="target_type",
+                    code="value_error",
+                    message="Input should be either 'log_stream' or 'agent_stream'",
+                )
+            )
+        try:
+            _TARGET_ID_ADAPTER.validate_python(body["target_id"])
+        except ValidationError:
+            field_errors.append(
+                ValidationErrorItem(
+                    resource="Request",
+                    field="target_id",
+                    code="uuid_parsing",
+                    message="Input should be a valid UUID version 4",
+                )
+            )
 
     if field_errors:
         raise APIValidationError(
