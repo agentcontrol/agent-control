@@ -284,11 +284,9 @@ async def test_http_upstream_returns_principal_on_200():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "operation", [Operation.AGENTS_CREATE, Operation.RUNTIME_TOKEN_EXCHANGE, Operation.RUNTIME_USE]
-)
+@pytest.mark.parametrize("operation", [Operation.AGENTS_CREATE, Operation.RUNTIME_USE])
 async def test_binding_target_requirement_preserves_other_operations(operation: Operation) -> None:
-    # Given: only binding lists require a target in this upstream deployment.
+    # Given: other operations can omit target context when binding-list enforcement is enabled.
     payloads: list[dict[str, Any]] = []
 
     def factory(request: httpx.Request) -> httpx.Response:
@@ -303,6 +301,74 @@ async def test_binding_target_requirement_preserves_other_operations(operation: 
     # Then: the existing upstream flow decides that operation's authorization.
     assert principal.namespace_key == "org-7"
     assert payloads == [{"operation": operation.value}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("context", "expected_detail"),
+    [
+        (
+            {
+                "target_type": "unsupported",
+                "target_id": "550e8400-e29b-41d4-a716-446655440000",
+            },
+            "target_type must be either 'log_stream' or 'agent_stream'.",
+        ),
+        (
+            {"target_type": "log_stream", "target_id": "not-a-uuid"},
+            "target_id must be a valid UUID version 4.",
+        ),
+        (
+            {"target_type": "log_stream", "target_id": "11111111-1111-1111-8111-111111111111"},
+            "target_id must be a valid UUID version 4.",
+        ),
+    ],
+)
+async def test_runtime_token_exchange_rejects_invalid_target_before_upstream(
+    context: dict[str, str], expected_detail: str
+) -> None:
+    upstream_calls: list[httpx.Request] = []
+
+    def factory(request: httpx.Request) -> httpx.Response:
+        upstream_calls.append(request)
+        return httpx.Response(200, json={"namespace_key": "org-7"})
+
+    provider = _build_upstream(factory)
+
+    with pytest.raises(APIError) as exc_info:
+        await provider.authorize(
+            _build_request(),
+            Operation.RUNTIME_TOKEN_EXCHANGE,
+            context,
+        )
+
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.detail == expected_detail
+    assert upstream_calls == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_token_exchange_forwards_valid_target_to_upstream() -> None:
+    payloads: list[dict[str, Any]] = []
+
+    def factory(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={"namespace_key": "org-7"})
+
+    provider = _build_upstream(factory)
+    context = {
+        "target_type": "agent_stream",
+        "target_id": "550e8400-e29b-41d4-a716-446655440000",
+    }
+
+    principal = await provider.authorize(
+        _build_request(),
+        Operation.RUNTIME_TOKEN_EXCHANGE,
+        context,
+    )
+
+    assert principal.namespace_key == "org-7"
+    assert payloads == [{"operation": Operation.RUNTIME_TOKEN_EXCHANGE.value, "context": context}]
 
 
 @pytest.mark.asyncio
@@ -667,9 +733,7 @@ async def test_http_upstream_default_forward_set_unchanged():
     provider = _build_upstream(factory)
 
     # When: the inbound carries an unlisted header alongside a default one
-    inbound = _build_request(
-        headers={"X-API-Key": "k1", "X-Deployer-Auth": "should-not-forward"}
-    )
+    inbound = _build_request(headers={"X-API-Key": "k1", "X-Deployer-Auth": "should-not-forward"})
     await provider.authorize(inbound, Operation.CONTROL_BINDINGS_READ)
 
     # Then: only the default-set header reaches the upstream
@@ -1096,8 +1160,7 @@ async def test_http_upstream_4xx_diagnostics_bound_the_logged_error_list(
             422,
             json={
                 "detail": [
-                    {"type": "missing", "loc": ["body", f"field_{index}"]}
-                    for index in range(12)
+                    {"type": "missing", "loc": ["body", f"field_{index}"]} for index in range(12)
                 ]
             },
         )
@@ -2011,10 +2074,7 @@ def test_runtime_ttl_loader_accepts_max(monkeypatch):
         "AGENT_CONTROL_RUNTIME_TOKEN_TTL_SECONDS",
         str(auth_config._MAX_RUNTIME_TOKEN_TTL_SECONDS),
     )
-    assert (
-        auth_config._load_runtime_ttl_seconds()
-        == auth_config._MAX_RUNTIME_TOKEN_TTL_SECONDS
-    )
+    assert auth_config._load_runtime_ttl_seconds() == auth_config._MAX_RUNTIME_TOKEN_TTL_SECONDS
 
 
 def test_build_default_provider_accepts_none_mode(monkeypatch):
@@ -2665,13 +2725,9 @@ def test_resolve_runtime_token_header_defaults_to_authorization(monkeypatch):
 def test_resolve_runtime_token_header_reads_env(monkeypatch):
     from agent_control_server.auth_framework import config as auth_config
 
-    monkeypatch.setenv(
-        "AGENT_CONTROL_RUNTIME_TOKEN_HEADER", "  X-Agent-Control-Runtime-Token  "
-    )
+    monkeypatch.setenv("AGENT_CONTROL_RUNTIME_TOKEN_HEADER", "  X-Agent-Control-Runtime-Token  ")
     # Value is honored and trimmed.
-    assert (
-        auth_config._resolve_runtime_token_header() == "X-Agent-Control-Runtime-Token"
-    )
+    assert auth_config._resolve_runtime_token_header() == "X-Agent-Control-Runtime-Token"
 
 
 def test_resolve_runtime_token_header_blank_env_falls_back(monkeypatch):
