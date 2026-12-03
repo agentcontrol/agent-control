@@ -29,7 +29,10 @@ from agent_control_server.auth_framework.core import (
     clear_authorizers,
     set_authorizer,
 )
-from agent_control_server.auth_framework.providers import HttpUpstreamAuthProvider, LocalJwtVerifyProvider
+from agent_control_server.auth_framework.providers import (
+    HttpUpstreamAuthProvider,
+    LocalJwtVerifyProvider,
+)
 from agent_control_server.auth_framework.providers.http_upstream import HttpUpstreamConfig
 from agent_control_server.auth_framework.runtime_token import RuntimeTokenError
 
@@ -86,7 +89,7 @@ class _StubExchangeAuthorizer:
 def test_exchange_endpoint_503_when_secret_not_configured(client: TestClient):
     response = client.post(
         "/api/v1/auth/runtime-token-exchange",
-        json={"target_type": "log_stream", "target_id": "ls-1"},
+        json={"target_type": "log_stream", "target_id": "123e4567-e89b-42d3-a456-426614174001"},
     )
     assert response.status_code == 503
 
@@ -107,7 +110,7 @@ def test_exchange_endpoint_mints_token_when_configured(
         actor_id="actor-9",
         scopes=scopes,
         target_type="log_stream",
-        target_id="ls-42",
+        target_id="123e4567-e89b-42d3-a456-426614174042",
         grant_expires_at=datetime.now(UTC) + timedelta(hours=1),
     )
     clear_authorizers()
@@ -115,13 +118,13 @@ def test_exchange_endpoint_mints_token_when_configured(
 
     response = client.post(
         "/api/v1/auth/runtime-token-exchange",
-        json={"target_type": "log_stream", "target_id": "ls-42"},
+        json={"target_type": "log_stream", "target_id": "123e4567-e89b-42d3-a456-426614174042"},
     )
 
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["target_type"] == "log_stream"
-    assert body["target_id"] == "ls-42"
+    assert body["target_id"] == "123e4567-e89b-42d3-a456-426614174042"
     assert body["scopes"] == list(scopes)
     assert body["token"]
     assert body["expires_at"]
@@ -155,9 +158,7 @@ async def test_upstream_extensions_round_trip_through_signed_runtime_token(
         provider = HttpUpstreamAuthProvider(
             HttpUpstreamConfig(url="https://authz.test/check"), client=client
         )
-        upstream_request = Request(
-            {"type": "http", "headers": [], "method": "POST", "path": "/"}
-        )
+        upstream_request = Request({"type": "http", "headers": [], "method": "POST", "path": "/"})
         principal = await provider.authorize(
             upstream_request,
             Operation.RUNTIME_TOKEN_EXCHANGE,
@@ -189,7 +190,7 @@ async def test_upstream_extensions_round_trip_through_signed_runtime_token(
     verified_principal = await LocalJwtVerifyProvider(secret=_TEST_SECRET).authorize(
         verify_request,
         Operation.RUNTIME_USE,
-            context={"target_type": "custom_target", "target_id": "target-9"},
+        context={"target_type": "custom_target", "target_id": "target-9"},
     )
     assert verified_principal.extensions == trusted_metadata
 
@@ -212,7 +213,7 @@ def test_exchange_audit_log_redacts_actor_id(
         actor_id=actor_id,
         scopes=("runtime.use",),
         target_type="log_stream",
-        target_id="ls-42",
+        target_id="123e4567-e89b-42d3-a456-426614174042",
     )
     clear_authorizers()
     set_authorizer(stub)
@@ -220,14 +221,12 @@ def test_exchange_audit_log_redacts_actor_id(
     with caplog.at_level(logging.INFO):
         response = client.post(
             "/api/v1/auth/runtime-token-exchange",
-            json={"target_type": "log_stream", "target_id": "ls-42"},
+            json={"target_type": "log_stream", "target_id": "123e4567-e89b-42d3-a456-426614174042"},
         )
 
     assert response.status_code == 200, response.text
     records = [
-        record
-        for record in caplog.records
-        if record.getMessage() == "Runtime token exchanged"
+        record for record in caplog.records if record.getMessage() == "Runtime token exchanged"
     ]
     assert records
     record = records[-1]
@@ -247,16 +246,16 @@ def test_exchange_audit_log_redacts_actor_id(
     [
         (
             "log_stream",
-            "target-1",
-            _CUSTOM_TARGET_TYPE,
-            "target-1",
+            "123e4567-e89b-42d3-a456-426614174101",
+            "agent_stream",
+            "123e4567-e89b-42d3-a456-426614174101",
             "Authorized target_type does not match the requested target_type.",
         ),
         (
             "log_stream",
-            "target-1",
+            "123e4567-e89b-42d3-a456-426614174101",
             "log_stream",
-            "target-2",
+            "123e4567-e89b-42d3-a456-426614174102",
             "Authorized target_id does not match the requested target_id.",
         ),
     ],
@@ -303,6 +302,17 @@ def test_exchange_endpoint_rejects_target_mismatch(
         (
             {"target_type": "log_stream", "target_id": 42},
             (("target_id", "string_type"),),
+        ),
+        (
+            {
+                "target_type": _CUSTOM_TARGET_TYPE,
+                "target_id": "123e4567-e89b-42d3-a456-426614174001",
+            },
+            (("target_type", "value_error"),),
+        ),
+        (
+            {"target_type": "log_stream", "target_id": "not-a-uuid"},
+            (("target_id", "uuid_parsing"),),
         ),
     ],
 )
@@ -364,7 +374,11 @@ def test_exchange_endpoint_defers_unknown_fields_to_body_validation(client: Test
 
     response = client.post(
         "/api/v1/auth/runtime-token-exchange",
-        json={"target_type": "log_stream", "target_id": "ls-1", "bogus": 1},
+        json={
+            "target_type": "log_stream",
+            "target_id": "123e4567-e89b-42d3-a456-426614174001",
+            "bogus": 1,
+        },
     )
 
     assert response.status_code == 422
@@ -380,11 +394,11 @@ def test_exchange_endpoint_defers_unknown_fields_to_body_validation(client: Test
     assert stub.calls != []
     assert stub.calls[0]["context"] == {
         "target_type": "log_stream",
-        "target_id": "ls-1",
+        "target_id": "123e4567-e89b-42d3-a456-426614174001",
     }
 
 
-def test_exchange_endpoint_passes_opaque_target_to_authorizer_context(
+def test_exchange_endpoint_passes_valid_target_to_authorizer_context(
     client: TestClient, runtime_config_enabled
 ):
     stub = _StubExchangeAuthorizer()
@@ -393,15 +407,18 @@ def test_exchange_endpoint_passes_opaque_target_to_authorizer_context(
 
     response = client.post(
         "/api/v1/auth/runtime-token-exchange",
-        json={"target_type": _CUSTOM_TARGET_TYPE, "target_id": "not-a-uuid"},
+        json={
+            "target_type": "agent_stream",
+            "target_id": "123e4567-e89b-42d3-a456-426614174201",
+        },
     )
 
     assert response.status_code == 200
     assert stub.calls
     assert stub.calls[0]["operation"] == Operation.RUNTIME_TOKEN_EXCHANGE
     assert stub.calls[0]["context"] == {
-        "target_type": _CUSTOM_TARGET_TYPE,
-        "target_id": "not-a-uuid",
+        "target_type": "agent_stream",
+        "target_id": "123e4567-e89b-42d3-a456-426614174201",
     }
 
 
@@ -416,7 +433,7 @@ async def test_exchange_then_verify_full_round_trip(client: TestClient, runtime_
 
     response = client.post(
         "/api/v1/auth/runtime-token-exchange",
-        json={"target_type": "log_stream", "target_id": "ls-99"},
+        json={"target_type": "log_stream", "target_id": "123e4567-e89b-42d3-a456-426614174099"},
     )
     assert response.status_code == 200, response.text
     token = response.json()["token"]
@@ -427,11 +444,11 @@ async def test_exchange_then_verify_full_round_trip(client: TestClient, runtime_
     principal = await verify_provider.authorize(
         request,
         Operation.RUNTIME_USE,
-        context={"target_type": "log_stream", "target_id": "ls-99"},
+        context={"target_type": "log_stream", "target_id": "123e4567-e89b-42d3-a456-426614174099"},
     )
 
     assert principal.target_type == "log_stream"
-    assert principal.target_id == "ls-99"
+    assert principal.target_id == "123e4567-e89b-42d3-a456-426614174099"
     assert principal.caller_id == "actor-rt"
 
 
@@ -447,7 +464,7 @@ def test_evaluation_rejects_runtime_jwt_for_wrong_target(
 
     exchange = client.post(
         "/api/v1/auth/runtime-token-exchange",
-        json={"target_type": "log_stream", "target_id": "ls-allowed"},
+        json={"target_type": "log_stream", "target_id": "123e4567-e89b-42d3-a456-42661417a001"},
     )
     assert exchange.status_code == 200, exchange.text
     token = exchange.json()["token"]
@@ -460,7 +477,7 @@ def test_evaluation_rejects_runtime_jwt_for_wrong_target(
             "step": {"type": "llm", "name": "step", "input": "hello"},
             "stage": "pre",
             "target_type": "log_stream",
-            "target_id": "ls-other",
+            "target_id": "123e4567-e89b-42d3-a456-42661417a002",
         },
     )
 
@@ -499,15 +516,13 @@ def test_evaluation_accepts_runtime_jwt_on_configured_header_with_gateway_author
     clear_authorizers()
     set_authorizer(stub)
     set_authorizer(
-        LocalJwtVerifyProvider(
-            secret=_TEST_SECRET, header_name="X-Agent-Control-Runtime-Token"
-        ),
+        LocalJwtVerifyProvider(secret=_TEST_SECRET, header_name="X-Agent-Control-Runtime-Token"),
         operation=Operation.RUNTIME_USE,
     )
 
     exchange = client.post(
         "/api/v1/auth/runtime-token-exchange",
-        json={"target_type": "log_stream", "target_id": "ls-allowed"},
+        json={"target_type": "log_stream", "target_id": "123e4567-e89b-42d3-a456-42661417a001"},
     )
     assert exchange.status_code == 200, exchange.text
     token = exchange.json()["token"]
@@ -523,7 +538,7 @@ def test_evaluation_accepts_runtime_jwt_on_configured_header_with_gateway_author
             "step": {"type": "llm", "name": "step", "input": "hello"},
             "stage": "pre",
             "target_type": "log_stream",
-            "target_id": "ls-allowed",
+            "target_id": "123e4567-e89b-42d3-a456-42661417a001",
         },
     )
 
@@ -544,15 +559,13 @@ def test_evaluation_rejects_runtime_jwt_on_wrong_header_when_custom_configured(
     clear_authorizers()
     set_authorizer(stub)
     set_authorizer(
-        LocalJwtVerifyProvider(
-            secret=_TEST_SECRET, header_name="X-Agent-Control-Runtime-Token"
-        ),
+        LocalJwtVerifyProvider(secret=_TEST_SECRET, header_name="X-Agent-Control-Runtime-Token"),
         operation=Operation.RUNTIME_USE,
     )
 
     exchange = client.post(
         "/api/v1/auth/runtime-token-exchange",
-        json={"target_type": "log_stream", "target_id": "ls-allowed"},
+        json={"target_type": "log_stream", "target_id": "123e4567-e89b-42d3-a456-42661417a001"},
     )
     assert exchange.status_code == 200, exchange.text
     token = exchange.json()["token"]
@@ -565,7 +578,7 @@ def test_evaluation_rejects_runtime_jwt_on_wrong_header_when_custom_configured(
             "step": {"type": "llm", "name": "step", "input": "hello"},
             "stage": "pre",
             "target_type": "log_stream",
-            "target_id": "ls-allowed",
+            "target_id": "123e4567-e89b-42d3-a456-42661417a001",
         },
     )
 
@@ -584,7 +597,7 @@ def test_evaluation_rejects_runtime_jwt_without_bound_target_context(
 
     exchange = client.post(
         "/api/v1/auth/runtime-token-exchange",
-        json={"target_type": "log_stream", "target_id": "ls-allowed"},
+        json={"target_type": "log_stream", "target_id": "123e4567-e89b-42d3-a456-42661417a001"},
     )
     assert exchange.status_code == 200, exchange.text
     token = exchange.json()["token"]
@@ -617,7 +630,7 @@ def test_exchange_endpoint_502_when_upstream_grant_already_expired(
         actor_id="actor-9",
         scopes=("runtime.use",),
         target_type="log_stream",
-        target_id="ls-42",
+        target_id="123e4567-e89b-42d3-a456-426614174042",
         grant_expires_at=datetime.now(UTC) - timedelta(seconds=30),
     )
     clear_authorizers()
@@ -625,7 +638,7 @@ def test_exchange_endpoint_502_when_upstream_grant_already_expired(
 
     response = client.post(
         "/api/v1/auth/runtime-token-exchange",
-        json={"target_type": "log_stream", "target_id": "ls-42"},
+        json={"target_type": "log_stream", "target_id": "123e4567-e89b-42d3-a456-426614174042"},
     )
 
     assert response.status_code == 502, response.text
@@ -649,7 +662,7 @@ def test_exchange_endpoint_503_when_runtime_token_minting_fails(
     ) as mint_mock:
         response = client.post(
             "/api/v1/auth/runtime-token-exchange",
-            json={"target_type": "log_stream", "target_id": "ls-1"},
+            json={"target_type": "log_stream", "target_id": "123e4567-e89b-42d3-a456-426614174001"},
         )
 
     mint_mock.assert_called_once()
@@ -671,7 +684,7 @@ def test_exchange_endpoint_rejects_grant_without_runtime_use(
 
     response = client.post(
         "/api/v1/auth/runtime-token-exchange",
-        json={"target_type": "log_stream", "target_id": "ls-1"},
+        json={"target_type": "log_stream", "target_id": "123e4567-e89b-42d3-a456-426614174001"},
     )
     assert response.status_code == 400, response.text
     assert response.json()["detail"] == (
@@ -696,7 +709,7 @@ def test_exchange_endpoint_rejects_explicit_empty_grant_scopes(
 
     response = client.post(
         "/api/v1/auth/runtime-token-exchange",
-        json={"target_type": "log_stream", "target_id": "ls-1"},
+        json={"target_type": "log_stream", "target_id": "123e4567-e89b-42d3-a456-426614174001"},
     )
     assert response.status_code == 400, response.text
     assert response.json()["detail"] == (
@@ -727,7 +740,7 @@ async def test_exchange_propagates_non_default_namespace_into_token(
 
     response = client.post(
         "/api/v1/auth/runtime-token-exchange",
-        json={"target_type": "log_stream", "target_id": "ls-org-a"},
+        json={"target_type": "log_stream", "target_id": "123e4567-e89b-42d3-a456-42661417a003"},
     )
     assert response.status_code == 200, response.text
     token = response.json()["token"]
@@ -738,8 +751,8 @@ async def test_exchange_propagates_non_default_namespace_into_token(
     principal = await verify_provider.authorize(
         req,
         Operation.RUNTIME_USE,
-        context={"target_type": "log_stream", "target_id": "ls-org-a"},
+        context={"target_type": "log_stream", "target_id": "123e4567-e89b-42d3-a456-42661417a003"},
     )
 
     assert principal.namespace_key == "org-A"
-    assert principal.target_id == "ls-org-a"
+    assert principal.target_id == "123e4567-e89b-42d3-a456-42661417a003"

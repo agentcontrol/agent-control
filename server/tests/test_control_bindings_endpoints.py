@@ -123,20 +123,23 @@ def test_target_required_binding_list_rejects_incomplete_queries_locally(
         # When: the caller lists bindings without both non-empty target parameters.
         response = client.get(_BINDINGS_URL, params=params)
 
-    # Then: the public response explains the required parameters without a 5xx.
+    # Then: invalid target query shapes are rejected before the upstream call.
     assert response.status_code == 422, response.text
     assert response.json()["error_code"] == "VALIDATION_ERROR"
-    assert "target_type and target_id" in response.json()["detail"]
-    assert "control_id" in response.json()["hint"]
+    assert response.json()["detail"]
     assert upstream_requests == []
     storage.assert_not_awaited()
 
 
-def test_target_required_binding_list_keeps_existing_long_query_behavior(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, orbit_upstream_url: str
+@pytest.mark.parametrize("target_type", ["log_stream", "agent_stream"])
+def test_binding_list_accepts_supported_target_values(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    orbit_upstream_url: str,
+    target_type: str,
 ) -> None:
-    # Given: GET has no field-length limit, unlike the body-bearing binding models.
-    target_id = "x" * 256
+    # Given: a supported target type and a UUIDv4 target identifier.
+    target_id = str(uuid.uuid4())
     payloads: list[dict[str, Any]] = []
 
     def upstream_auth(request: httpx.Request) -> httpx.Response:
@@ -145,27 +148,74 @@ def test_target_required_binding_list_keeps_existing_long_query_behavior(
             200,
             json={
                 "namespace_key": DEFAULT_NAMESPACE_KEY,
-                "target_type": "log_stream",
+                "target_type": target_type,
                 "target_id": target_id,
             },
         )
 
     upstream_client = httpx.AsyncClient(transport=httpx.MockTransport(upstream_auth))
     with _configured_orbit_authorizer(monkeypatch, orbit_upstream_url, upstream_client):
-        # When: a complete target pair exceeds the body model's length limit.
+        # When: the caller lists bindings for that target.
         response = client.get(
             _BINDINGS_URL,
-            params={"target_type": "log_stream", "target_id": target_id},
+            params={"target_type": target_type, "target_id": target_id},
         )
 
-    # Then: GET still delegates that complete target to Orbit.
+    # Then: the valid target pair is delegated to Orbit unchanged.
     assert response.status_code == 200, response.text
     assert payloads == [
         {
             "operation": Operation.CONTROL_BINDINGS_READ.value,
-            "context": {"target_type": "log_stream", "target_id": target_id},
+            "context": {"target_type": target_type, "target_id": target_id},
         }
     ]
+
+
+@pytest.mark.parametrize(
+    ("params", "expected_detail"),
+    [
+        pytest.param(
+            {"target_type": "environment", "target_id": str(uuid.uuid4())},
+            "target_type must be either 'log_stream' or 'agent_stream'.",
+            id="unsupported-target-type",
+        ),
+        pytest.param(
+            {"target_type": "log_stream", "target_id": "not-a-uuid"},
+            "target_id must be a valid UUID version 4.",
+            id="malformed-target-id",
+        ),
+        pytest.param(
+            {"target_type": "agent_stream", "target_id": str(uuid.UUID(int=1, version=1))},
+            "target_id must be a valid UUID version 4.",
+            id="non-v4-target-id",
+        ),
+    ],
+)
+def test_binding_list_invalid_target_values_reject_before_orbit(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    orbit_upstream_url: str,
+    params: dict[str, str],
+    expected_detail: str,
+) -> None:
+    # Given: a target query with a value outside the Orbit management contract.
+    upstream_requests: list[httpx.Request] = []
+
+    def upstream_auth(request: httpx.Request) -> httpx.Response:
+        upstream_requests.append(request)
+        return httpx.Response(200, json={"namespace_key": DEFAULT_NAMESPACE_KEY})
+
+    upstream_client = httpx.AsyncClient(transport=httpx.MockTransport(upstream_auth))
+    with _configured_orbit_authorizer(monkeypatch, orbit_upstream_url, upstream_client):
+        # When: the caller lists bindings using that invalid target.
+        response = client.get(_BINDINGS_URL, params=params)
+
+    # Then: Agent Control returns a clear validation error without contacting Orbit.
+    assert response.status_code == 422, response.text
+    assert response.json()["error_code"] == "VALIDATION_ERROR"
+    assert response.json()["detail"] == expected_detail
+    assert "hint" in response.json()
+    assert upstream_requests == []
 
 
 def test_clone_and_bind_query_only_target_does_not_reach_orbit_binding_check(
