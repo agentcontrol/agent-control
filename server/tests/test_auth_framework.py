@@ -305,46 +305,32 @@ async def test_binding_target_requirement_preserves_other_operations(operation: 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("context", "expected_detail"),
+    "context",
     [
-        (
-            {
-                "target_type": "unsupported",
-                "target_id": "550e8400-e29b-41d4-a716-446655440000",
-            },
-            "target_type must be either 'log_stream' or 'agent_stream'.",
-        ),
-        (
-            {"target_type": "log_stream", "target_id": "not-a-uuid"},
-            "target_id must be a valid UUID version 4.",
-        ),
-        (
-            {"target_type": "log_stream", "target_id": "11111111-1111-1111-8111-111111111111"},
-            "target_id must be a valid UUID version 4.",
-        ),
+        {"target_type": "unsupported", "target_id": "550e8400-e29b-41d4-a716-446655440000"},
+        {"target_type": "log_stream", "target_id": "not-a-uuid"},
+        {"target_type": "log_stream", "target_id": "11111111-1111-1111-8111-111111111111"},
     ],
 )
-async def test_runtime_token_exchange_rejects_invalid_target_before_upstream(
-    context: dict[str, str], expected_detail: str
+async def test_runtime_token_exchange_provider_forwards_context_without_endpoint_validation(
+    context: dict[str, str],
 ) -> None:
-    upstream_calls: list[httpx.Request] = []
+    payloads: list[dict[str, Any]] = []
 
     def factory(request: httpx.Request) -> httpx.Response:
-        upstream_calls.append(request)
+        payloads.append(json.loads(request.content))
         return httpx.Response(200, json={"namespace_key": "org-7"})
 
     provider = _build_upstream(factory)
 
-    with pytest.raises(APIError) as exc_info:
-        await provider.authorize(
-            _build_request(),
-            Operation.RUNTIME_TOKEN_EXCHANGE,
-            context,
-        )
+    principal = await provider.authorize(
+        _build_request(),
+        Operation.RUNTIME_TOKEN_EXCHANGE,
+        context,
+    )
 
-    assert exc_info.value.status_code == 422
-    assert exc_info.value.detail == expected_detail
-    assert upstream_calls == []
+    assert principal.namespace_key == "org-7"
+    assert payloads == [{"operation": Operation.RUNTIME_TOKEN_EXCHANGE.value, "context": context}]
 
 
 @pytest.mark.asyncio
