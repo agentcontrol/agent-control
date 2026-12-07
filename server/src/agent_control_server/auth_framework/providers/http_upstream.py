@@ -54,6 +54,7 @@ from agent_control_models.errors import ErrorCode, ErrorReason
 from fastapi import Request
 from prometheus_client import Counter, Histogram
 from pydantic import (
+    UUID4,
     BaseModel,
     ConfigDict,
     Field,
@@ -91,6 +92,8 @@ _AUTH_UPSTREAM_ATTEMPT_DURATION = Histogram(
     ("operation", "outcome"),
 )
 _JSON_OBJECT_ADAPTER: TypeAdapter[JSONObject] = TypeAdapter(JSONObject)
+_TARGET_ID_ADAPTER: TypeAdapter[UUID4] = TypeAdapter(UUID4)
+_VALID_TARGET_TYPES = frozenset({"log_stream", "agent_stream"})
 
 # Upstream rejection bodies can be arbitrarily long. Bound decoding as well as
 # logged output, and report the total when a parsed list is truncated.
@@ -214,9 +217,7 @@ class _UpstreamGrant(BaseModel):
 
     @field_validator("expires_at", mode="after")
     @classmethod
-    def _expires_at_must_be_timezone_aware(
-        cls, value: datetime | None
-    ) -> datetime | None:
+    def _expires_at_must_be_timezone_aware(cls, value: datetime | None) -> datetime | None:
         """Reject naive ``expires_at`` values.
 
         A naive datetime carries no timezone, so comparing it against
@@ -226,9 +227,7 @@ class _UpstreamGrant(BaseModel):
         rest of the strict-grant rejections.
         """
         if value is not None and value.tzinfo is None:
-            raise ValueError(
-                "expires_at must include timezone information (e.g., a UTC offset)"
-            )
+            raise ValueError("expires_at must include timezone information (e.g., a UTC offset)")
         return value
 
     @model_validator(mode="after")
@@ -242,9 +241,7 @@ class _UpstreamGrant(BaseModel):
         intended authorization.
         """
         if (self.target_type is None) != (self.target_id is None):
-            raise ValueError(
-                "target_type and target_id must both be supplied or both omitted"
-            )
+            raise ValueError("target_type and target_id must both be supplied or both omitted")
         return self
 
 
@@ -317,8 +314,7 @@ class HttpUpstreamConfig:
         if self.service_token is None:
             return
         forwarded = {
-            name.lower()
-            for name in (*_DEFAULT_FORWARDED_HEADERS, *self.extra_forward_headers)
+            name.lower() for name in (*_DEFAULT_FORWARDED_HEADERS, *self.extra_forward_headers)
         }
         if self.service_token_header.lower() in forwarded:
             raise ValueError(
@@ -373,7 +369,8 @@ class HttpUpstreamAuthProvider(RequestAuthorizer):
             self._config.binding_list_requires_target
             and operation == Operation.CONTROL_BINDINGS_READ
         ):
-            if complete_target_context(context, max_length=None) is None:
+            target_context = complete_target_context(context, max_length=None)
+            if target_context is None:
                 raise APIValidationError(
                     error_code=ErrorCode.VALIDATION_ERROR,
                     detail=(
@@ -384,6 +381,20 @@ class HttpUpstreamAuthProvider(RequestAuthorizer):
                         "Add control_id only as a filter within that target."
                     ),
                 )
+            if target_context["target_type"] not in _VALID_TARGET_TYPES:
+                raise APIValidationError(
+                    error_code=ErrorCode.VALIDATION_ERROR,
+                    detail="target_type must be either 'log_stream' or 'agent_stream'.",
+                    hint=("Use one of the supported target_type values: log_stream, agent_stream."),
+                )
+            try:
+                _TARGET_ID_ADAPTER.validate_python(target_context["target_id"])
+            except ValidationError as exc:
+                raise APIValidationError(
+                    error_code=ErrorCode.VALIDATION_ERROR,
+                    detail="target_id must be a valid UUID version 4.",
+                    hint="Pass target_id as a UUID-formatted version 4 identifier.",
+                ) from exc
         headers = self._forward_headers(request)
         payload: dict[str, Any] = {"operation": operation.value}
         if context:
@@ -509,10 +520,7 @@ class HttpUpstreamAuthProvider(RequestAuthorizer):
             # detail/hint preserves the structured error code while
             # naming the failure mode.
             retry_after = response.headers.get("Retry-After")
-            hint = (
-                "The authorization service is rate-limiting requests; "
-                "back off and retry."
-            )
+            hint = "The authorization service is rate-limiting requests; back off and retry."
             if retry_after is not None:
                 hint = f"{hint} Retry-After: {retry_after}."
             _logger.warning(
@@ -558,8 +566,7 @@ class HttpUpstreamAuthProvider(RequestAuthorizer):
                 error_code=ErrorCode.AUTH_UPSTREAM_REJECTED,
                 reason=ErrorReason.INTERNAL_ERROR,
                 detail=(
-                    "Authorization service rejected the authorization check "
-                    f"(status {status})."
+                    f"Authorization service rejected the authorization check (status {status})."
                 ),
                 hint=(
                     "Check that the Agent Control authorization request shape "
