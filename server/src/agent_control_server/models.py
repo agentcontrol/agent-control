@@ -21,7 +21,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from .db import Base
@@ -308,6 +308,10 @@ class ControlBinding(Base):
 
     __tablename__ = "control_bindings"
     __table_args__ = (
+        CheckConstraint(
+            "step_names IS NULL OR step_name_regex IS NULL",
+            name="ck_control_bindings_step_name_filter",
+        ),
         ForeignKeyConstraint(
             ["namespace_key", "control_id"],
             ["controls.namespace_key", "controls.id"],
@@ -345,9 +349,9 @@ class ControlBinding(Base):
     target_type: Mapped[str] = mapped_column(Text, nullable=False)
     target_id: Mapped[str] = mapped_column(Text, nullable=False)
     control_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    enabled: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=text("TRUE")
-    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("TRUE"))
+    step_names: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    step_name_regex: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=text("CURRENT_TIMESTAMP"),

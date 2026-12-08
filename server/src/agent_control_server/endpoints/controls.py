@@ -44,6 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth_framework import Operation, Principal, get_authorizer, require_operation
 from ..auth_framework.target_context import complete_target_context
+from ..binding_features import binding_filter_for_write
 from ..db import get_async_db
 from ..errors import (
     APIError,
@@ -788,6 +789,7 @@ async def clone_and_bind_control(
         ),
     )
 
+    step_filter = binding_filter_for_write(binding_principal, request.target_binding)
     namespace_key = principal.namespace_key
     control_service = ControlService(db)
     bindings_service = ControlBindingsService(db)
@@ -805,10 +807,19 @@ async def clone_and_bind_control(
         requested_name=request.name,
     )
 
+    clone_data = deepcopy(source.data)
+    scope = clone_data.get("scope")
+    if (
+        step_filter is not None
+        and (step_filter.step_names is not None or step_filter.step_name_regex is not None)
+        and isinstance(scope, dict)
+    ):
+        scope.pop("step_names", None)
+        scope.pop("step_name_regex", None)
     clone = control_service.create_control(
         namespace_key=namespace_key,
         name=clone_name,
-        data=deepcopy(source.data),
+        data=clone_data,
         cloned_from_control_id=source.id,
     )
     try:
@@ -823,6 +834,7 @@ async def clone_and_bind_control(
             target_id=request.target_binding.target_id,
             control_id=clone.id,
             enabled=request.target_binding.enabled,
+            step_filter=step_filter,
         )
         await db.commit()
     except APIError:
@@ -1323,6 +1335,8 @@ async def list_controls(
                                 target_type=target.target_type,
                                 target_id=target.target_id,
                                 enabled=target.enabled,
+                                step_names=target.step_names,
+                                step_name_regex=target.step_name_regex,
                             )
                             for target in attachments.targets
                         ],

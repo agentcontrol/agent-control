@@ -13,7 +13,19 @@ from agent_control_models import (
 from agent_control_models.errors import ErrorCode, ValidationErrorItem
 from agent_control_models.policy import Control as APIControl
 from pydantic import ValidationError
-from sqlalchemy import Integer, String, delete, exists, func, literal, or_, select, union, union_all
+from sqlalchemy import (
+    Integer,
+    String,
+    and_,
+    delete,
+    exists,
+    func,
+    literal,
+    or_,
+    select,
+    union,
+    union_all,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
@@ -84,6 +96,8 @@ class ControlTargetAttachment:
     target_type: str
     target_id: str
     enabled: bool
+    step_names: list[str] | None
+    step_name_regex: str | None
 
 
 @dataclass(frozen=True)
@@ -392,6 +406,7 @@ class ControlService:
         namespace_key: str,
         target_type: str | None = None,
         target_id: str | None = None,
+        bindings_only: bool = False,
         allow_invalid_step_name_regex: bool = False,
         rendered_state: AgentControlRenderedState = "rendered",
         enabled_state: AgentControlEnabledState = "enabled",
@@ -404,6 +419,9 @@ class ControlService:
         - when ``target_type`` and ``target_id`` are both supplied, controls
           attached to that target through enabled bindings in the same
           namespace
+
+        With bindings_only and a target pair, only enabled target bindings contribute.
+        Saved filters are applied in either mode.
 
         ``namespace_key`` scopes every joined table; bindings, agent
         attachments, policies, and the controls themselves must all live in
@@ -423,14 +441,16 @@ class ControlService:
             namespace_key=namespace_key,
             target_type=target_type,
             target_id=target_id,
+            bindings_only=bindings_only,
         )
 
         parsed_controls = [
             parse_associated_control_or_api_error(
                 control,
+                data=data,
                 allow_invalid_step_name_regex=allow_invalid_step_name_regex,
             )
-            for control in db_controls
+            for control, data in db_controls
         ]
         return [
             control
@@ -446,6 +466,7 @@ class ControlService:
         namespace_key: str,
         target_type: str | None = None,
         target_id: str | None = None,
+        bindings_only: bool = False,
         allow_invalid_step_name_regex: bool = False,
     ) -> list[RuntimeControl]:
         """Return runtime-parsed controls for evaluation hot paths.
@@ -459,6 +480,7 @@ class ControlService:
             namespace_key=namespace_key,
             target_type=target_type,
             target_id=target_id,
+            bindings_only=bindings_only,
         )
         return parse_runtime_controls(
             db_controls,
@@ -645,27 +667,30 @@ class ControlService:
             agent_names_by_control[cast(int, control_id)].add(cast(str, agent_name))
 
         if include_targets:
-            target_rank = func.row_number().over(
-                partition_by=ControlBinding.control_id,
-                order_by=ControlBinding.id.desc(),
-            ).label("target_rank")
-            target_total = func.count().over(
-                partition_by=ControlBinding.control_id
-            ).label("target_total")
-            target_query = (
-                select(
-                    ControlBinding.control_id,
-                    ControlBinding.id,
-                    ControlBinding.target_type,
-                    ControlBinding.target_id,
-                    ControlBinding.enabled,
-                    target_rank,
-                    target_total,
+            target_rank = (
+                func.row_number()
+                .over(
+                    partition_by=ControlBinding.control_id,
+                    order_by=ControlBinding.id.desc(),
                 )
-                .where(
-                    ControlBinding.namespace_key == namespace_key,
-                    ControlBinding.control_id.in_(unique_control_ids),
-                )
+                .label("target_rank")
+            )
+            target_total = (
+                func.count().over(partition_by=ControlBinding.control_id).label("target_total")
+            )
+            target_query = select(
+                ControlBinding.control_id,
+                ControlBinding.id,
+                ControlBinding.target_type,
+                ControlBinding.target_id,
+                ControlBinding.enabled,
+                ControlBinding.step_names,
+                ControlBinding.step_name_regex,
+                target_rank,
+                target_total,
+            ).where(
+                ControlBinding.namespace_key == namespace_key,
+                ControlBinding.control_id.in_(unique_control_ids),
             )
             if target_type is not None:
                 target_query = target_query.where(ControlBinding.target_type == target_type)
@@ -679,6 +704,8 @@ class ControlService:
                     target_rows.c.target_type,
                     target_rows.c.target_id,
                     target_rows.c.enabled,
+                    target_rows.c.step_names,
+                    target_rows.c.step_name_regex,
                     target_rows.c.target_total,
                 )
                 .where(
@@ -693,6 +720,8 @@ class ControlService:
                 binding_target_type,
                 binding_target_id,
                 enabled,
+                step_names,
+                step_name_regex,
                 target_total,
             ) in (
                 target_result.all()
@@ -705,6 +734,8 @@ class ControlService:
                         target_type=cast(str, binding_target_type),
                         target_id=cast(str, binding_target_id),
                         enabled=cast(bool, enabled),
+                        step_names=cast(list[str] | None, step_names),
+                        step_name_regex=cast(str | None, step_name_regex),
                     )
                 )
 
@@ -944,61 +975,65 @@ class ControlService:
         namespace_key: str,
         target_type: str | None = None,
         target_id: str | None = None,
-    ) -> Sequence[Control]:
-        """Return the de-duplicated set of effective DB control rows for an agent.
-
-        Composite foreign keys make cross-namespace writes impossible, but
-        every read must still scope to ``namespace_key`` explicitly so a
-        compromised or mis-routed caller cannot observe rows it did not
-        ask for. Each joined table is filtered on the supplied namespace.
-        """
-        policy_control_ids = (
-            select(policy_controls.c.control_id.label("control_id"))
-            .select_from(
-                policy_controls.join(
-                    agent_policies,
-                    (policy_controls.c.policy_id == agent_policies.c.policy_id)
-                    & (policy_controls.c.namespace_key == agent_policies.c.namespace_key),
-                )
-            )
-            .where(
-                agent_policies.c.agent_name == agent_name,
-                agent_policies.c.namespace_key == namespace_key,
-                policy_controls.c.namespace_key == namespace_key,
-            )
+        bindings_only: bool = False,
+    ) -> list[tuple[Control, dict[str, Any]]]:
+        """Resolve controls and effective data without changing stored definitions."""
+        has_target = target_type is not None and target_id is not None
+        stmt = (
+            select(Control)
+            .where(Control.namespace_key == namespace_key, Control.deleted_at.is_(None))
+            .order_by(Control.id.desc())
         )
-        direct_control_ids = select(agent_controls.c.control_id.label("control_id")).where(
-            agent_controls.c.agent_name == agent_name,
-            agent_controls.c.namespace_key == namespace_key,
-        )
-
-        sources = [policy_control_ids, direct_control_ids]
-        if target_type is not None and target_id is not None:
-            binding_control_ids = select(ControlBinding.control_id.label("control_id")).where(
+        if has_target:
+            target_binding = and_(
+                ControlBinding.control_id == Control.id,
                 ControlBinding.namespace_key == namespace_key,
                 ControlBinding.target_type == target_type,
                 ControlBinding.target_id == target_id,
-                ControlBinding.enabled.is_(True),
             )
-            sources.append(binding_control_ids)
+            if bindings_only:
+                stmt = stmt.join(ControlBinding, target_binding).where(
+                    ControlBinding.enabled.is_(True)
+                )
+            else:
+                stmt = stmt.outerjoin(ControlBinding, target_binding)
 
-        control_ids_subquery = union(*sources).subquery()
+        if not (has_target and bindings_only):
+            policy_control_ids = (
+                select(policy_controls.c.control_id)
+                .select_from(
+                    policy_controls.join(
+                        agent_policies,
+                        (policy_controls.c.policy_id == agent_policies.c.policy_id)
+                        & (policy_controls.c.namespace_key == agent_policies.c.namespace_key),
+                    )
+                )
+                .where(
+                    agent_policies.c.agent_name == agent_name,
+                    agent_policies.c.namespace_key == namespace_key,
+                    policy_controls.c.namespace_key == namespace_key,
+                )
+            )
+            direct_control_ids = select(agent_controls.c.control_id).where(
+                agent_controls.c.agent_name == agent_name,
+                agent_controls.c.namespace_key == namespace_key,
+            )
+            associated = Control.id.in_(union(policy_control_ids, direct_control_ids))
+            stmt = stmt.where(
+                or_(associated, ControlBinding.enabled.is_(True)) if has_target else associated
+            )
 
-        stmt = (
-            select(Control)
-            .join(
-                control_ids_subquery,
-                Control.id == control_ids_subquery.c.control_id,
-            )
-            .where(
-                Control.namespace_key == namespace_key,
-                Control.deleted_at.is_(None),
-            )
-            .order_by(Control.id.desc())
+        if not has_target:
+            result = await self._db.execute(stmt)
+            return [(control, control.data) for control in result.scalars()]
+
+        result = await self._db.execute(
+            stmt.add_columns(ControlBinding.step_names, ControlBinding.step_name_regex)
         )
-
-        result = await self._db.execute(stmt)
-        return result.scalars().unique().all()
+        return [
+            (control, _apply_step_name_filter(control.data, step_names, step_name_regex))
+            for control, step_names, step_name_regex in result.all()
+        ]
 
     def _apply_control_list_filters(
         self,
@@ -1115,8 +1150,26 @@ def _is_unrendered_template_payload(data: object) -> bool:
     )
 
 
+def _apply_step_name_filter(
+    data: dict[str, Any], step_names: list[str] | None, step_name_regex: str | None
+) -> dict[str, Any]:
+    if step_names is None and step_name_regex is None:
+        return data
+    scope = data.get("scope")
+    if scope is not None and not isinstance(scope, dict):
+        return data
+    return {
+        **data,
+        "scope": {
+            **(scope or {}),
+            "step_names": step_names or None,
+            "step_name_regex": step_name_regex,
+        },
+    }
+
+
 def parse_runtime_controls(
-    controls: Sequence[Control],
+    controls: Sequence[tuple[Control, dict[str, Any]]],
     *,
     allow_invalid_step_name_regex: bool = False,
 ) -> list[RuntimeControl]:
@@ -1128,11 +1181,11 @@ def parse_runtime_controls(
     """
     context = {"allow_invalid_step_name_regex": True} if allow_invalid_step_name_regex else None
     runtime_controls: list[RuntimeControl] = []
-    for control in controls:
+    for control, data in controls:
         if _is_unrendered_template_payload(control.data):
             continue
         control_def = parse_runtime_control_definition_or_api_error(
-            control.data,
+            data,
             detail=f"Control '{control.name}' has corrupted data",
             resource_id=str(control.id),
             hint=f"Update the control data using PUT /api/v1/controls/{control.id}/data.",
@@ -1171,6 +1224,7 @@ def parse_associated_control_or_api_error(
     control: Control,
     *,
     allow_invalid_step_name_regex: bool = False,
+    data: dict[str, Any] | None = None,
 ) -> APIControl:
     """Parse an associated control row into the API model or raise a validation error."""
     if _is_unrendered_template_payload(control.data):
@@ -1179,7 +1233,7 @@ def parse_associated_control_or_api_error(
 
     context = {"allow_invalid_step_name_regex": True} if allow_invalid_step_name_regex else None
     control_def = parse_control_definition_or_api_error(
-        control.data,
+        control.data if data is None else data,
         detail=f"Control '{control.name}' has corrupted data",
         resource_id=str(control.id),
         hint=f"Update the control data using PUT /api/v1/controls/{control.id}/data.",

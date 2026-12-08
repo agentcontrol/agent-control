@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 
 from ..auth_framework import Operation, Principal, require_operation
+from ..binding_features import binding_filters_enabled
 from ..db import AsyncSessionLocal
 from ..errors import APIValidationError, NotFoundError
 from ..logging_utils import get_logger
@@ -181,6 +182,7 @@ async def _load_engine_controls(
             namespace_key=namespace_key,
             target_type=request.target_type,
             target_id=request.target_id,
+            bindings_only=binding_filters_enabled(principal),
             allow_invalid_step_name_regex=True,
         )
 
@@ -201,12 +203,10 @@ async def evaluate(
 ) -> EvaluationResponse:
     """Analyze content for safety and control violations.
 
-    The effective control set is the de-duplicated union of the agent's
-    direct controls, policy-derived controls, and (when ``target_type`` and
-    ``target_id`` are both supplied) controls attached to that target via
-    enabled bindings in the same namespace. The same merge applies on
-    ``initAgent`` and ``GET /agents/{name}/controls`` so all three surfaces
-    return the same set for the same inputs.
+    Targeted requests use enabled bindings only when the rollout is enabled.
+    Legacy resolution combines direct controls, policy controls, and enabled
+    target bindings. Both paths honor saved binding filters and agree with
+    initAgent and SDK control refresh.
 
     This endpoint is intentionally evaluation-only. It returns the semantic
     ``EvaluationResponse`` and does not build or ingest observability events

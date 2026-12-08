@@ -13,6 +13,7 @@ from typing import cast
 
 from agent_control_models.controls import ControlDefinitionRuntime
 from agent_control_models.errors import ErrorCode
+from agent_control_models.server import BindingStepNameFilter
 from pydantic import ValidationError
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
@@ -33,6 +34,16 @@ class ControlBindingListPage:
     next_cursor: str | None
 
 
+def _update_binding(
+    binding: ControlBinding, enabled: bool | None, step_filter: BindingStepNameFilter | None
+) -> None:
+    if enabled is not None:
+        binding.enabled = enabled
+    if step_filter is not None:
+        binding.step_names = step_filter.step_names
+        binding.step_name_regex = step_filter.step_name_regex
+
+
 class ControlBindingsService:
     """Persistence and resolution helpers for control bindings."""
 
@@ -47,6 +58,7 @@ class ControlBindingsService:
         target_id: str,
         control_id: int,
         enabled: bool = True,
+        step_filter: BindingStepNameFilter | None = None,
     ) -> ControlBinding:
         """Insert a new binding row.
 
@@ -63,6 +75,7 @@ class ControlBindingsService:
             control_id=control_id,
             enabled=enabled,
         )
+        _update_binding(binding, None, step_filter)
         # ``begin_nested`` opens a SAVEPOINT so a unique-constraint
         # collision rolls back only the conflicting insert. A bare
         # ``session.rollback()`` would discard every pending change in
@@ -92,6 +105,7 @@ class ControlBindingsService:
         target_id: str,
         control_id: int,
         enabled: bool = True,
+        step_filter: BindingStepNameFilter | None = None,
     ) -> tuple[ControlBinding, bool]:
         """Idempotent attach by natural key.
 
@@ -114,7 +128,7 @@ class ControlBindingsService:
             control_id=control_id,
         )
         if existing is not None:
-            existing.enabled = enabled
+            _update_binding(existing, enabled, step_filter)
             await self._db.flush()
             return existing, False
 
@@ -125,6 +139,7 @@ class ControlBindingsService:
             control_id=control_id,
             enabled=enabled,
         )
+        _update_binding(binding, None, step_filter)
         # ``begin_nested`` opens a SAVEPOINT so a unique-constraint
         # collision rolls back only the conflicting insert. A bare
         # ``session.rollback()`` would discard every pending change in
@@ -148,7 +163,7 @@ class ControlBindingsService:
             )
             if existing is None:
                 raise
-            existing.enabled = enabled
+            _update_binding(existing, enabled, step_filter)
             await self._db.flush()
             return existing, False
 
@@ -180,7 +195,8 @@ class ControlBindingsService:
         target_type: str,
         target_id: str,
         control_id: int,
-        enabled: bool,
+        enabled: bool | None,
+        step_filter: BindingStepNameFilter | None = None,
     ) -> ControlBinding:
         """Update an existing binding by natural key.
 
@@ -208,7 +224,7 @@ class ControlBindingsService:
                     "before updating the binding."
                 ),
             )
-        existing.enabled = enabled
+        _update_binding(existing, enabled, step_filter)
         await self._db.flush()
         return existing
 
@@ -226,15 +242,19 @@ class ControlBindingsService:
             ControlBinding.target_id == target_id,
             ControlBinding.control_id == control_id,
         )
-        result = await self._db.execute(stmt)
+        result = await self._db.execute(stmt.with_for_update())
         return cast(ControlBinding | None, result.scalars().first())
 
-    async def get_binding_or_404(self, *, namespace_key: str, binding_id: int) -> ControlBinding:
+    async def get_binding_or_404(
+        self, *, namespace_key: str, binding_id: int, for_update: bool = False
+    ) -> ControlBinding:
         """Load a binding row scoped to ``namespace_key`` or raise 404."""
         stmt = select(ControlBinding).where(
             ControlBinding.id == binding_id,
             ControlBinding.namespace_key == namespace_key,
         )
+        if for_update:
+            stmt = stmt.with_for_update()
         result = await self._db.execute(stmt)
         binding = cast(ControlBinding | None, result.scalars().first())
         if binding is None:
@@ -316,11 +336,18 @@ class ControlBindingsService:
         )
 
     async def set_enabled(
-        self, *, namespace_key: str, binding_id: int, enabled: bool
+        self,
+        *,
+        namespace_key: str,
+        binding_id: int,
+        enabled: bool | None,
+        step_filter: BindingStepNameFilter | None = None,
     ) -> ControlBinding:
-        """Update the ``enabled`` flag on a single binding."""
-        binding = await self.get_binding_or_404(namespace_key=namespace_key, binding_id=binding_id)
-        binding.enabled = enabled
+        """Update a binding's enabled state or step name filter."""
+        binding = await self.get_binding_or_404(
+            namespace_key=namespace_key, binding_id=binding_id, for_update=True
+        )
+        _update_binding(binding, enabled, step_filter)
         await self._db.flush()
         return binding
 
