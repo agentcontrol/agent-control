@@ -182,7 +182,7 @@ async def _load_engine_controls(
             namespace_key=namespace_key,
             target_type=request.target_type,
             target_id=request.target_id,
-            bindings_only=binding_filters_enabled(principal),
+            bindings_only=binding_filters_enabled(),
             allow_invalid_step_name_regex=True,
         )
 

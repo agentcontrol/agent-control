@@ -789,7 +789,7 @@ async def clone_and_bind_control(
         ),
     )
 
-    step_filter = binding_filter_for_write(binding_principal, request.target_binding)
+    step_filter = binding_filter_for_write(request.target_binding)
     namespace_key = principal.namespace_key
     control_service = ControlService(db)
     bindings_service = ControlBindingsService(db)

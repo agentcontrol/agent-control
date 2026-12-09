@@ -163,7 +163,7 @@ async def create_control_binding(
         target_id=request.target_id,
         control_id=request.control_id,
         enabled=request.enabled,
-        step_filter=binding_filter_for_write(principal, request),
+        step_filter=binding_filter_for_write(request),
     )
     await db.commit()
     await db.refresh(binding)
@@ -292,7 +292,7 @@ async def patch_control_binding_by_key(
         target_id=request.target_id,
         control_id=request.control_id,
         enabled=request.enabled,
-        step_filter=binding_filter_for_write(principal, request),
+        step_filter=binding_filter_for_write(request),
     )
     await db.commit()
     return PatchControlBindingResponse(success=True, enabled=binding.enabled)
@@ -321,7 +321,7 @@ async def patch_control_binding(
         namespace_key=principal.namespace_key,
         binding_id=binding_id,
         enabled=request.enabled,
-        step_filter=binding_filter_for_write(principal, request),
+        step_filter=binding_filter_for_write(request),
     )
     await db.commit()
     return PatchControlBindingResponse(success=True, enabled=binding.enabled)
@@ -377,7 +377,7 @@ async def upsert_control_binding_by_key(
         target_id=request.target_id,
         control_id=request.control_id,
         enabled=request.enabled,
-        step_filter=binding_filter_for_write(principal, request),
+        step_filter=binding_filter_for_write(request),
     )
     await db.commit()
     await db.refresh(binding)

@@ -78,10 +78,11 @@ Unexpected upstream rejections still return `502 AUTH_UPSTREAM_REJECTED`.
 
 ### Stream binding step-name filters
 
-When Orbit enables `restrict_org_control_writes`, binding create and update
-requests accept one step-name filter. The clone-and-bind endpoint accepts the
-same fields in `target_binding`. These writes use the destination stream's
-existing binding permission.
+Set `GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES=enabled` on the Agent Control
+deployment to allow binding create and update requests to supply one step-name
+filter. The flag defaults to off. The clone-and-bind endpoint accepts the same
+fields in `target_binding`. These writes use the destination stream's existing
+binding permission.
 
 | Input | Effect |
 | --- | --- |

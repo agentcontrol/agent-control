@@ -680,7 +680,7 @@ async def init_agent(
             namespace_key=namespace_key,
             target_type=request.target_type,
             target_id=request.target_id,
-            bindings_only=binding_filters_enabled(target_principal),
+            bindings_only=binding_filters_enabled(),
         )
         return InitAgentResponse(created=created, controls=controls)
 
@@ -947,7 +947,7 @@ async def init_agent(
         namespace_key=namespace_key,
         target_type=request.target_type,
         target_id=request.target_id,
-        bindings_only=binding_filters_enabled(target_principal),
+        bindings_only=binding_filters_enabled(),
     )
 
     return InitAgentResponse(
@@ -1674,7 +1674,7 @@ async def list_agent_controls(
         namespace_key=namespace_key,
         target_type=target_type,
         target_id=target_id,
-        bindings_only=binding_filters_enabled(target_principal),
+        bindings_only=binding_filters_enabled(),
         rendered_state=rendered_state,
         enabled_state=enabled_state,
     )
