@@ -225,7 +225,7 @@ class LlmEvaluator(Evaluator[LlmEvaluatorConfig]):
         return await self._evaluate(data, step=None)
 
     async def evaluate_with_context(self, data: Any, step: Step) -> EvaluatorResult:
-        """Evaluate selected data while dual-writing the complete runtime step.
+        """Evaluate selected data with the complete runtime step.
 
         Args:
             data: Data selected by the configured control selector.

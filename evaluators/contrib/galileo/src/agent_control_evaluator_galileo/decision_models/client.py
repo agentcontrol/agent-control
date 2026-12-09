@@ -18,7 +18,7 @@ from agent_control_models import JSONObject, JSONValue, Step
 from pydantic import BaseModel, Field
 
 from ..records import record_from_step
-from .config import DecisionModelsPayloadField, scorer_invoke_runtime_enabled
+from .config import DecisionModelsPayloadField
 
 logger = logging.getLogger(__name__)
 
@@ -130,15 +130,6 @@ def _normalize_invoke_url(raw_url: str) -> str:
     return f"{url}{DEFAULT_INVOKE_PATH}"
 
 
-class DecisionModelsInvokeInputs(BaseModel):
-    """Legacy inputs accepted alongside the structured Galileo record."""
-
-    query: JSONValue = ""
-    response: JSONValue = ""
-    ground_truth: JSONValue = None
-    tools: list[JSONObject] | None = None
-
-
 class DecisionModelsInvokeRequest(BaseModel):
     """Structured Runners scorer-invoke request."""
 
@@ -147,7 +138,6 @@ class DecisionModelsInvokeRequest(BaseModel):
     scorer_label: str | None = None
     execution_context: DecisionModelsExecutionContext
     record: JSONObject
-    inputs: DecisionModelsInvokeInputs
     config: JSONObject = Field(default_factory=dict)
 
     def to_dict(self) -> JSONObject:
@@ -190,7 +180,6 @@ class GalileoDecisionModelsClient:
             raise ValueError(f"{LUNA_INVOKE_URL_ENV} is required for galileo.decision_models")
         self.api_secret = resolved_secret
         self.invoke_url = _normalize_invoke_url(resolved_url)
-        self.runtime_enabled = scorer_invoke_runtime_enabled()
         self.timeout = timeout
         self.keepalive_expiry_seconds = _load_float_env(
             LUNA_KEEPALIVE_EXPIRY_ENV, DEFAULT_KEEPALIVE_EXPIRY_SECS
@@ -252,17 +241,11 @@ class GalileoDecisionModelsClient:
         scorer_label: str | None,
         step: Step,
         execution_context: DecisionModelsExecutionContext,
-        inputs: DecisionModelsInvokeInputs,
         timeout: float,
         selected_data: Any = None,
         payload_field: DecisionModelsPayloadField = "input",
     ) -> DecisionModelsInvokeResponse:
         """Invoke the pinned scorer with the complete Galileo Core record."""
-        if not self.runtime_enabled:
-            raise RuntimeError(
-                "Galileo scorer-invoke runtime is disabled; galileo.decision_models requires "
-                "GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME=enabled."
-            )
         record = record_from_step(
             step,
             selected_data=selected_data,
@@ -274,7 +257,6 @@ class GalileoDecisionModelsClient:
             scorer_label=scorer_label,
             execution_context=execution_context,
             record=record,
-            inputs=inputs,
             config={"request_timeout_seconds": timeout * 0.8},
         )
         client = await self._get_client()

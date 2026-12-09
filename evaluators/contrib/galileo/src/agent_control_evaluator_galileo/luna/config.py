@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from typing import Literal
 
 from agent_control_evaluators import EvaluatorConfig
@@ -13,12 +12,6 @@ LunaOperator = Literal["gt", "gte", "lt", "lte", "eq", "ne", "contains", "any"]
 LunaPayloadField = Literal["input", "output"]
 
 _NUMERIC_OPERATORS = frozenset({"gt", "gte", "lt", "lte"})
-SCORER_INVOKE_RUNTIME_FLAG_ENV = "GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME"
-
-
-def scorer_invoke_runtime_enabled() -> bool:
-    """Return whether structured runtime data is enabled for Luna requests."""
-    return os.getenv(SCORER_INVOKE_RUNTIME_FLAG_ENV) == "enabled"
 
 
 class ScorerInvokeConfig(BaseModel):
@@ -63,8 +56,7 @@ class LunaEvaluatorConfig(EvaluatorConfig):
 
     Attributes:
         scorer_id: Required scorer identifier for Luna scorer invocation.
-        scorer_version_id: Optional for legacy requests; required when the
-            contextual evaluator sends a structured record.
+        scorer_version_id: Required scorer version identifier for structured invocation.
         scorer_label: Optional display/metadata label.
         threshold: Local threshold used by the evaluator for comparison.
         operator: Local comparison operator. Numeric operators use threshold as a number.
@@ -78,13 +70,9 @@ class LunaEvaluatorConfig(EvaluatorConfig):
         min_length=1,
         description="Required scorer identifier for Luna scorer invocation.",
     )
-    scorer_version_id: str | None = Field(
-        default=None,
+    scorer_version_id: str = Field(
         min_length=1,
-        description=(
-            "Optional for legacy requests and required when contextual evaluation "
-            "sends a structured record."
-        ),
+        description="Required scorer version identifier for structured Luna invocation.",
     )
     scorer_label: str | None = Field(
         default=None,

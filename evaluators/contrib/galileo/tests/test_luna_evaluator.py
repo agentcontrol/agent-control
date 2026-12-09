@@ -11,15 +11,14 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
+from agent_control_evaluator_galileo.luna.client import GalileoExecutionContext
+from agent_control_evaluator_galileo.records import record_from_step
 from agent_control_models import EvaluatorResult, JSONValue, Step
 from pydantic import UUID4, BaseModel, ConfigDict, ValidationError
 
+EXTENSIONS = {"namespace_key": "org-1"}
+
 LUNA_ENV = {
-    "GALILEO_API_SECRET_KEY": "test-secret",
-    "GALILEO_LUNA_INVOKE_URL": "http://luna-invoke:8090",
-    "GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME": "enabled",
-}
-LEGACY_LUNA_ENV = {
     "GALILEO_API_SECRET_KEY": "test-secret",
     "GALILEO_LUNA_INVOKE_URL": "http://luna-invoke:8090",
 }
@@ -27,34 +26,8 @@ SCORER_ID = "3d45ef0d-5f14-4f1a-a8f1-8ab758da18b4"
 SCORER_VERSION_ID = "07fb9c96-9752-4cf5-a253-1a396100e9d2"
 
 
-class _LegacyOrbitInputs(BaseModel):
-    """Released Orbit input shape used for backward-compatibility assertions."""
-
-    query: JSONValue = ""
-    response: JSONValue = ""
-
-
-class _LegacyOrbitRequest(BaseModel):
-    """Released Orbit request shape, whose default extra handling is additive."""
-
-    scorer_id: UUID4
-    scorer_version_id: UUID4 | None = None
-    scorer_label: str | None = None
-    inputs: _LegacyOrbitInputs
-    config: dict[str, object] | None = None
-
-
-class _Orbit1720Inputs(BaseModel):
-    """Input portion of the Orbit #1720 scorer-invoke request contract."""
-
-    query: JSONValue = ""
-    response: JSONValue = ""
-    ground_truth: JSONValue = None
-    tools: list[dict[str, JSONValue]] | None = None
-
-
-class _Orbit1720Record(BaseModel):
-    """Caller-controlled record fields accepted by Orbit #1720."""
+class _StructuredScorerRecord(BaseModel):
+    """Caller-controlled structured record fields."""
 
     model_config = ConfigDict(extra="allow")
 
@@ -67,8 +40,8 @@ class _Orbit1720Record(BaseModel):
     dataset_output: JSONValue = None
 
 
-class _Orbit1720Config(BaseModel):
-    """Strict configuration accepted by Orbit #1720."""
+class _StructuredScorerConfig(BaseModel):
+    """Strict scorer invocation configuration."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -77,15 +50,15 @@ class _Orbit1720Config(BaseModel):
     request_timeout_seconds: float | None = None
 
 
-class _Orbit1720Request(BaseModel):
-    """Test mirror of Orbit #1720's public scorer-invoke request schema."""
+class _StructuredScorerRequest(BaseModel):
+    """Structured scorer-invoke request contract."""
 
     scorer_id: UUID4
-    scorer_version_id: UUID4 | None = None
+    scorer_version_id: UUID4
     scorer_label: str | None = None
-    inputs: _Orbit1720Inputs
-    record: _Orbit1720Record | None = None
-    config: _Orbit1720Config | None = None
+    execution_context: dict[str, JSONValue]
+    record: _StructuredScorerRecord
+    config: _StructuredScorerConfig | None = None
 
 
 def _decode_jwt_segment(segment: str) -> dict[str, object]:
@@ -133,12 +106,14 @@ class TestLunaEvaluatorConfig:
 
         # When/Then: Agent Control reports the contract error before making an HTTP request
         with pytest.raises(ValidationError, match="temperature"):
-            LunaEvaluatorConfig(scorer_id="scorer-123", config=unsupported_config)
+            LunaEvaluatorConfig(
+                scorer_version_id="version-123", scorer_id="scorer-123", config=unsupported_config
+            )
 
     def test_config_accepts_scorer_id_without_label(self) -> None:
         from agent_control_evaluator_galileo.luna import LunaEvaluatorConfig
 
-        config = LunaEvaluatorConfig(scorer_id="scorer-123")
+        config = LunaEvaluatorConfig(scorer_version_id="version-123", scorer_id="scorer-123")
 
         assert config.scorer_id == "scorer-123"
         assert config.scorer_label is None
@@ -147,13 +122,15 @@ class TestLunaEvaluatorConfig:
         from agent_control_evaluator_galileo.luna import LunaEvaluatorConfig
 
         with pytest.raises(ValidationError, match="scorer_id"):
-            LunaEvaluatorConfig(threshold=0.5)
+            LunaEvaluatorConfig(scorer_version_id="version-123", threshold=0.5)
 
     def test_config_rejects_label_only(self) -> None:
         from agent_control_evaluator_galileo.luna import LunaEvaluatorConfig
 
         with pytest.raises(ValidationError, match="scorer_id"):
-            LunaEvaluatorConfig(scorer_label="toxicity", threshold=0.5)
+            LunaEvaluatorConfig(
+                scorer_version_id="version-123", scorer_label="toxicity", threshold=0.5
+            )
 
     def test_config_rejects_version_only(self) -> None:
         from agent_control_evaluator_galileo.luna import LunaEvaluatorConfig
@@ -161,173 +138,85 @@ class TestLunaEvaluatorConfig:
         with pytest.raises(ValidationError, match="scorer_id"):
             LunaEvaluatorConfig(scorer_version_id="version-123", threshold=0.5)
 
+    @pytest.mark.parametrize(
+        "version_config", [{}, {"scorer_version_id": None}, {"scorer_version_id": ""}]
+    )
+    def test_config_requires_non_empty_scorer_version(
+        self, version_config: dict[str, str | None]
+    ) -> None:
+        from agent_control_evaluator_galileo.luna import LunaEvaluator
+
+        # Given: a Luna config with a missing, null, or empty scorer version
+        config = {"scorer_id": "scorer-123", **version_config}
+        # When/Then: configuration validation rejects it before client construction
+        with pytest.raises(ValidationError, match="scorer_version_id"):
+            LunaEvaluator.from_dict(config)
+
     def test_numeric_operator_requires_numeric_threshold(self) -> None:
         from agent_control_evaluator_galileo.luna import LunaEvaluatorConfig
 
         with pytest.raises(ValidationError, match="numeric threshold"):
-            LunaEvaluatorConfig(scorer_id="scorer-123", threshold="high", operator="gte")
+            LunaEvaluatorConfig(
+                scorer_version_id="version-123",
+                scorer_id="scorer-123",
+                threshold="high",
+                operator="gte",
+            )
 
 
 class TestGalileoLunaClient:
     """Tests for the GalileoLunaClient HTTP contract."""
 
-    def test_scorer_invoke_request_requires_scorer_id(self) -> None:
-        from agent_control_evaluator_galileo.luna import ScorerInvokeInputs, ScorerInvokeRequest
+    @pytest.mark.parametrize(
+        "missing", ["scorer_id", "scorer_version_id", "record", "execution_context"]
+    )
+    def test_request_requires_structured_fields(self, missing: str) -> None:
+        from agent_control_evaluator_galileo.luna import ScorerInvokeRequest
 
-        with pytest.raises(ValidationError, match="scorer_id"):
-            ScorerInvokeRequest(
-                scorer_label="toxicity",
-                inputs=ScorerInvokeInputs(query="hello"),
-            )
+        # Given: a structured request missing one required field
+        payload = {
+            "scorer_id": SCORER_ID,
+            "scorer_version_id": SCORER_VERSION_ID,
+            "record": {"type": "tool", "name": "search", "input": {"q": "hello"}},
+            "execution_context": {"organization_id": "org-1"},
+        }
+        payload.pop(missing)
+        # When/Then: validation identifies the missing field
+        with pytest.raises(ValidationError, match=missing):
+            ScorerInvokeRequest.model_validate(payload)
 
-    def test_scorer_invoke_request_shape_with_all_fields(self) -> None:
-        from agent_control_evaluator_galileo.luna import (
-            ScorerInvokeConfig,
-            ScorerInvokeInputs,
-            ScorerInvokeRequest,
-        )
+    def test_request_serializes_record_context_and_config(self) -> None:
+        from agent_control_evaluator_galileo.luna import ScorerInvokeRequest
 
-        request = ScorerInvokeRequest(
-            scorer_id="scorer-123",
-            scorer_version_id="version-123",
-            scorer_label="toxicity",
-            inputs=ScorerInvokeInputs(query={"messages": [{"role": "user", "content": "hello"}]}),
-            config=ScorerInvokeConfig(request_timeout_seconds=7),
-        )
-
-        assert request.to_dict() == {
-            "scorer_id": "scorer-123",
-            "scorer_version_id": "version-123",
-            "scorer_label": "toxicity",
-            "inputs": {
-                "query": {"messages": [{"role": "user", "content": "hello"}]},
-                "response": "",
+        # Given: canonical record fields and authenticated identity
+        payload = {
+            "scorer_id": SCORER_ID,
+            "scorer_version_id": SCORER_VERSION_ID,
+            "record": {"type": "tool", "input": {"q": "hello"}, "metrics": {"duration_ns": 12}},
+            "execution_context": {
+                "organization_id": "org-1",
+                "user_id": None,
+                "project_id": None,
+                "run_id": None,
             },
             "config": {"request_timeout_seconds": 7.0},
         }
+        # When: serializing the structured request
+        body = ScorerInvokeRequest.model_validate(payload).to_dict()
+        # Then: nested data and null identity claims survive; optional label is omitted
+        assert body == payload
+        assert "inputs" not in body
+        assert "scorer_label" not in body
 
-    def test_scorer_invoke_record_preserves_legacy_pydantic_contract(self) -> None:
+    def test_scorer_invoke_record_preserves_canonical_fields(self) -> None:
         from agent_control_evaluator_galileo.luna import ScorerInvokeRecord
 
-        record = ScorerInvokeRecord(
-            type="llm",
-            name="answer",
-            input={"question": "hello"},
-            output={"answer": "world"},
-            context={"session_id": "session-1"},
-            tools=[{"name": "search"}],
-            dataset_output={"expected": "world"},
-            metrics={"duration_ns": 12},
-            custom_field={"value": "preserved"},
-        )
-
-        assert record.model_dump() == {
-            "type": "llm",
-            "name": "answer",
-            "input": {"question": "hello"},
-            "output": {"answer": "world"},
-            "context": {"session_id": "session-1"},
-            "tools": [{"name": "search"}],
-            "dataset_output": {"expected": "world"},
-            "metrics": {"duration_ns": 12},
-            "custom_field": {"value": "preserved"},
-        }
+        # Given/When: additional fields from a serialized Galileo Core record
+        record = ScorerInvokeRecord(type="llm", input="hello", metrics={"duration_ns": 12})
+        # Then: extra canonical fields survive transport validation
+        assert record.model_dump(exclude_none=True)["metrics"] == {"duration_ns": 12}
         with pytest.raises(ValidationError, match="type"):
-            ScorerInvokeRecord(type="unsupported", name="answer")
-
-    def test_scorer_invoke_request_serialization_keeps_legacy_record_shape(self) -> None:
-        from agent_control_evaluator_galileo.luna import (
-            ScorerInvokeInputs,
-            ScorerInvokeRecord,
-            ScorerInvokeRequest,
-        )
-
-        request = ScorerInvokeRequest(
-            scorer_id="scorer-123",
-            inputs=ScorerInvokeInputs(query="hello"),
-            record=ScorerInvokeRecord(type="tool", name="search", input={"q": "hello"}),
-        )
-
-        assert request.to_dict() == {
-            "scorer_id": "scorer-123",
-            "inputs": {"query": "hello", "response": ""},
-            "record": {"type": "tool", "name": "search", "input": {"q": "hello"}},
-            "config": {},
-        }
-
-    def test_execution_context_serializes_missing_optional_claims_as_null(self) -> None:
-        from agent_control_evaluator_galileo.luna import ScorerInvokeInputs, ScorerInvokeRequest
-        from agent_control_evaluator_galileo.luna.client import GalileoExecutionContext
-
-        request = ScorerInvokeRequest(
-            scorer_id="scorer-123",
-            inputs=ScorerInvokeInputs(query="hello"),
-            execution_context=GalileoExecutionContext(organization_id="org-1"),
-        )
-
-        assert request.to_dict()["execution_context"] == {
-            "organization_id": "org-1",
-            "user_id": None,
-            "project_id": None,
-            "run_id": None,
-        }
-
-    def test_scorer_invoke_request_rejects_unknown_config(self) -> None:
-        from agent_control_evaluator_galileo.luna import (
-            ScorerInvokeInputs,
-            ScorerInvokeRequest,
-        )
-
-        # Given: an option the current Orbit scorer-invoke schema does not accept
-        unsupported_config = {"top_k": 1}
-
-        # When/Then: the mirrored client contract rejects it locally
-        with pytest.raises(ValidationError, match="top_k"):
-            ScorerInvokeRequest(
-                scorer_id="scorer-123",
-                inputs=ScorerInvokeInputs(query="hello"),
-                config=unsupported_config,
-            )
-
-    def test_scorer_invoke_request_omits_optional_fields_when_absent(self) -> None:
-        from agent_control_evaluator_galileo.luna import ScorerInvokeInputs, ScorerInvokeRequest
-
-        request = ScorerInvokeRequest(
-            scorer_id="scorer-123",
-            inputs=ScorerInvokeInputs(query="hello"),
-        )
-
-        body = request.to_dict()
-        assert body["scorer_id"] == "scorer-123"
-        assert "scorer_version_id" not in body
-        assert "scorer_label" not in body
-        assert body["config"] == {}
-
-    def test_legacy_scorer_invoke_request_serialization_has_no_record_field(self) -> None:
-        from agent_control_evaluator_galileo.luna import ScorerInvokeInputs, ScorerInvokeRequest
-
-        request = ScorerInvokeRequest(
-            scorer_id="scorer-123",
-            inputs=ScorerInvokeInputs(query="hello"),
-        )
-
-        assert request.to_dict() == {
-            "scorer_id": "scorer-123",
-            "inputs": {"query": "hello", "response": ""},
-            "config": {},
-        }
-
-    @pytest.mark.parametrize("empty_value", ["", " ", {}, []])
-    def test_scorer_invoke_request_requires_input_or_output(self, empty_value: object) -> None:
-        from agent_control_evaluator_galileo.luna import ScorerInvokeRequest
-
-        with pytest.raises(
-            ValidationError, match="Either inputs.query or inputs.response must be set"
-        ):
-            ScorerInvokeRequest(
-                scorer_id="scorer-123",
-                inputs={"query": empty_value, "response": empty_value},
-            )
+            ScorerInvokeRecord(type="unsupported")
 
     def test_scorer_invoke_response_shape(self) -> None:
         from agent_control_evaluator_galileo.luna import ScorerInvokeResponse
@@ -678,6 +567,8 @@ class TestGalileoLunaClient:
 
         try:
             response = await client.invoke(
+                scorer_version_id=SCORER_VERSION_ID,
+                step=Step(type="llm", name="answer", input="hello"),
                 scorer_id=SCORER_ID,
                 input="user prompt",
                 output="model answer",
@@ -698,15 +589,22 @@ class TestGalileoLunaClient:
         assert captured["url"] == "http://luna-invoke:8090/api/v1/scorers/invoke"
         expected_body = {
             "scorer_id": SCORER_ID,
+            "scorer_version_id": SCORER_VERSION_ID,
+            "record": record_from_step(
+                Step(type="llm", name="answer", input="hello"),
+                selected_input="user prompt",
+                selected_output="model answer",
+            ).model_dump(mode="json", exclude_none=True),
             "execution_context": {
                 "organization_id": "org-1",
                 "user_id": "user-2",
                 "project_id": "project-3",
                 "run_id": "run-4",
             },
-            "inputs": {"query": "user prompt", "response": "model answer"},
             "config": {"request_timeout_seconds": 7.0},
         }
+        captured["body"]["record"].pop("created_at", None)
+        expected_body["record"].pop("created_at", None)
         assert captured["body"] == expected_body
         headers = captured["headers"]
         assert isinstance(headers, dict)
@@ -742,7 +640,14 @@ class TestGalileoLunaClient:
 
         # When: invoking the scorer with a five-second HTTP deadline
         try:
-            await client.invoke(scorer_id=SCORER_ID, input="hello", timeout=5)
+            await client.invoke(
+                scorer_version_id=SCORER_VERSION_ID,
+                step=Step(type="llm", name="answer", input="hello"),
+                execution_context=GalileoExecutionContext(organization_id="org-1"),
+                scorer_id=SCORER_ID,
+                input="hello",
+                timeout=5,
+            )
         finally:
             await client.close()
 
@@ -774,6 +679,9 @@ class TestGalileoLunaClient:
         try:
             with pytest.raises(ValueError, match="must be shorter than the HTTP timeout"):
                 await client.invoke(
+                    scorer_version_id=SCORER_VERSION_ID,
+                    step=Step(type="llm", name="answer", input="hello"),
+                    execution_context=GalileoExecutionContext(organization_id="org-1"),
                     scorer_id=SCORER_ID,
                     input="hello",
                     timeout=10,
@@ -784,7 +692,7 @@ class TestGalileoLunaClient:
         assert request_count == 0
 
     @pytest.mark.asyncio
-    async def test_client_dual_writes_legacy_inputs_and_structured_record(self) -> None:
+    async def test_client_sends_serialized_galileo_core_record(self) -> None:
         from agent_control_evaluator_galileo.luna import GalileoLunaClient
         from agent_control_evaluator_galileo.records import record_from_step
 
@@ -804,7 +712,7 @@ class TestGalileoLunaClient:
                 },
             )
 
-        # Given: selected legacy values and a complete structured runtime Step
+        # Given: selected values and a complete structured runtime Step
         step = Step(
             type="llm",
             name="answer",
@@ -818,9 +726,10 @@ class TestGalileoLunaClient:
             client = GalileoLunaClient()
         client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
-        # When: invoking the rollout-compatible Runners endpoint
+        # When: invoking the structured Runners endpoint
         try:
             response = await client.invoke(
+                execution_context=GalileoExecutionContext(organization_id="org-1"),
                 scorer_id=SCORER_ID,
                 scorer_version_id=SCORER_VERSION_ID,
                 scorer_label="toxicity",
@@ -831,7 +740,7 @@ class TestGalileoLunaClient:
         finally:
             await client.close()
 
-        # Then: legacy inputs and the shared factory's canonical record are sent together
+        # Then: the shared factory's canonical record is sent with authenticated context
         assert response.score == 0.9
         assert response.scorer_label == "toxicity"
         assert response.status == "success"
@@ -841,11 +750,11 @@ class TestGalileoLunaClient:
             "scorer_id": SCORER_ID,
             "scorer_version_id": SCORER_VERSION_ID,
             "scorer_label": "toxicity",
-            "inputs": {
-                "query": "selected question",
-                "response": "selected answer",
-                "ground_truth": {"text": "expected"},
-                "tools": [{"name": "search", "description": "Search", "input_schema": {}}],
+            "execution_context": {
+                "organization_id": "org-1",
+                "user_id": None,
+                "project_id": None,
+                "run_id": None,
             },
             "record": record_from_step(
                 step,
@@ -865,35 +774,21 @@ class TestGalileoLunaClient:
         expected_record.pop("created_at", None)
         assert actual_body == expected_body
 
-        # The emitted body also satisfies the exact additive Orbit #1720 shape.
-        orbit_request = _Orbit1720Request.model_validate(expected_body)
+        # The emitted body also satisfies the structured scorer request contract.
+        orbit_request = _StructuredScorerRequest.model_validate(expected_body)
         assert orbit_request.record is not None
-        assert orbit_request.inputs.query == "selected question"
-        assert orbit_request.inputs.response == "selected answer"
         assert "selected question" in json.dumps(orbit_request.record.input)
         assert "selected answer" in json.dumps(orbit_request.record.output)
-        assert orbit_request.inputs.tools == orbit_request.record.tools
         assert json.loads(orbit_request.record.dataset_output) == {"text": "expected"}
-        assert orbit_request.inputs.ground_truth == {"text": "expected"}
         assert orbit_request.record.user_metadata == {"source": "runtime"}
         assert "context" not in expected_body["record"]
         assert orbit_request.config is not None
         assert orbit_request.config.request_timeout_seconds == 8.0
 
-        # The same request must remain consumable by released Orbit versions.
-        legacy_request = _LegacyOrbitRequest.model_validate(expected_body)
-        assert legacy_request.model_dump(mode="json", exclude_none=True) == {
-            "scorer_id": SCORER_ID,
-            "scorer_version_id": SCORER_VERSION_ID,
-            "scorer_label": "toxicity",
-            "inputs": {"query": "selected question", "response": "selected answer"},
-            "config": {"request_timeout_seconds": 8.0},
-        }
-
     @pytest.mark.asyncio
     @pytest.mark.parametrize("flag_value", [None, "disabled", "Enabled"])
-    async def test_client_uses_legacy_request_without_runtime_flag(
-        self, flag_value: str | None
+    async def test_client_always_uses_structured_request(
+        self, flag_value: str | None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from agent_control_evaluator_galileo.luna import GalileoLunaClient
         from agent_control_evaluator_galileo.luna.client import GalileoExecutionContext
@@ -912,7 +807,15 @@ class TestGalileoLunaClient:
             ground_truth={"expected": "answer"},
             tools=[{"name": "search", "input_schema": {}}],
         )
-        env = LEGACY_LUNA_ENV.copy()
+        # Fail if construction or invocation even reads the retired runtime flag.
+        getenv = os.getenv
+
+        def checked_getenv(key: str, default: str | None = None) -> str | None:
+            assert key != "GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME"
+            return getenv(key, default)
+
+        monkeypatch.setattr(os, "getenv", checked_getenv)
+        env = LUNA_ENV.copy()
         if flag_value is not None:
             env["GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME"] = flag_value
         with patch.dict(os.environ, env, clear=True):
@@ -935,61 +838,13 @@ class TestGalileoLunaClient:
         assert isinstance(body, dict)
         assert body["scorer_id"] == SCORER_ID
         assert body["scorer_version_id"] == SCORER_VERSION_ID
-        assert body["inputs"] == {
-            "query": "selected input",
-            "response": "selected output",
-            "ground_truth": {"expected": "answer"},
-            "tools": [{"name": "search", "input_schema": {}}],
-        }
-        assert "record" not in body
-        assert "execution_context" not in body
-
-    @pytest.mark.asyncio
-    async def test_client_omits_record_when_step_has_no_pinned_version(self) -> None:
-        from agent_control_evaluator_galileo.luna import GalileoLunaClient
-
-        captured: dict[str, object] = {}
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            captured["body"] = json.loads(request.content.decode())
-            return httpx.Response(200, json={"score": 0.5, "status": "success"})
-
-        step = Step(
-            type="llm",
-            name="answer",
-            input="complete prompt",
-            output="complete response",
-            tools=[{"name": "search", "input_schema": {}}],
-            ground_truth="expected answer",
-        )
-        with patch.dict(os.environ, LUNA_ENV, clear=True):
-            client = GalileoLunaClient()
-        client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-
-        try:
-            await client.invoke(
-                scorer_id=SCORER_ID,
-                input="selected prompt",
-                output="selected response",
-                step=step,
-            )
-        finally:
-            await client.close()
-
-        assert captured["body"] == {
-            "scorer_id": SCORER_ID,
-            "inputs": {
-                "query": "selected prompt",
-                "response": "selected response",
-                "ground_truth": "expected answer",
-                "tools": [{"name": "search", "input_schema": {}}],
-            },
-            "config": {"request_timeout_seconds": 8.0},
-        }
+        assert "inputs" not in body
+        assert body["record"]["type"] == "llm"
+        assert body["execution_context"]["organization_id"] == "org-1"
 
     @patch.dict(os.environ, LUNA_ENV)
     @pytest.mark.asyncio
-    async def test_evaluator_normalizes_record_without_changing_legacy_inputs(self) -> None:
+    async def test_evaluator_normalizes_record(self) -> None:
         from agent_control_evaluator_galileo.luna import LunaEvaluator
 
         captured: dict[str, object] = {}
@@ -1012,9 +867,8 @@ class TestGalileoLunaClient:
         evaluator._client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
         try:
-            result = await evaluator.evaluate_with_context(
-                {"input": raw_messages, "output": raw_response},
-                step,
+            result = await evaluator.evaluate_with_extensions(
+                {"input": raw_messages, "output": raw_response}, step, extensions=EXTENSIONS
             )
         finally:
             await evaluator._client.close()
@@ -1022,42 +876,12 @@ class TestGalileoLunaClient:
         assert result.error is None
         body = captured["body"]
         assert isinstance(body, dict)
-        assert body["inputs"]["query"] == raw_messages
-        assert body["inputs"]["response"] == raw_response
+        assert "inputs" not in body
         assert body["scorer_version_id"] == SCORER_VERSION_ID
         record = body["record"]
         assert isinstance(record, dict)
         assert record["input"] == [{"role": "user", "content": "wire policy"}]
         assert record["output"] == {"content": raw_response, "role": "assistant"}
-
-    @pytest.mark.asyncio
-    async def test_client_omits_record_for_step_type_orbit_does_not_support(self) -> None:
-        from agent_control_evaluator_galileo.luna import GalileoLunaClient
-
-        captured: dict[str, object] = {}
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            captured["body"] = json.loads(request.content.decode())
-            return httpx.Response(200, json={"score": 0.4, "status": "success"})
-
-        # Given: a generic Agent Control step whose type is not an Orbit record discriminator
-        step = Step(type="custom", name="custom-step", input="full input", output="full output")
-        with patch.dict(os.environ, LUNA_ENV, clear=True):
-            client = GalileoLunaClient()
-        client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-
-        # When: the scorer is invoked with selector-selected input
-        try:
-            await client.invoke(scorer_id="scorer-123", input="selected input", step=step)
-        finally:
-            await client.close()
-
-        # Then: the legacy contract remains usable by old and new Orbit versions
-        assert captured["body"] == {
-            "scorer_id": "scorer-123",
-            "inputs": {"query": "selected input", "response": ""},
-            "config": {"request_timeout_seconds": 8.0},
-        }
 
     @pytest.mark.parametrize(
         ("step", "record_type"),
@@ -1090,6 +914,7 @@ class TestGalileoLunaClient:
 
         try:
             await client.invoke(
+                execution_context=GalileoExecutionContext(organization_id="org-1"),
                 scorer_id="scorer-123",
                 scorer_version_id=SCORER_VERSION_ID,
                 input="selected input",
@@ -1145,6 +970,7 @@ class TestGalileoLunaClient:
 
         try:
             await client.invoke(
+                execution_context=GalileoExecutionContext(organization_id="org-1"),
                 scorer_id="scorer-123",
                 scorer_version_id=SCORER_VERSION_ID,
                 input={"query": "selected"},
@@ -1260,12 +1086,7 @@ class TestGalileoLunaClient:
             "project_id": "project-4",
             "run_id": "run-3",
         }
-        assert body["inputs"] == {
-            "query": json.dumps(step.input, ensure_ascii=False, sort_keys=True),
-            "response": json.dumps(step.output, ensure_ascii=False, sort_keys=True),
-            "ground_truth": {"owner": "Jane Doe"},
-            "tools": step.tools,
-        }
+        assert "inputs" not in body
         assert body["config"] == {"request_timeout_seconds": 6.0}
         record = body["record"]
         assert isinstance(record, dict)
@@ -1319,19 +1140,16 @@ class TestGalileoLunaClient:
         evaluator._client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
         try:
-            result = await evaluator.evaluate_with_context(step.model_dump(mode="json"), step)
+            result = await evaluator.evaluate_with_extensions(
+                step.model_dump(mode="json"), step, extensions=EXTENSIONS
+            )
         finally:
             await evaluator._client.close()
 
         assert result.error is None
         body = captured["body"]
         assert isinstance(body, dict)
-        assert body["inputs"]["query"] == json.dumps(
-            step.input, ensure_ascii=False, sort_keys=True
-        )
-        assert body["inputs"]["response"] == json.dumps(
-            step.output, ensure_ascii=False, sort_keys=True
-        )
+        assert "inputs" not in body
         record = body["record"]
         assert isinstance(record, dict)
         assert record["type"] == "session"
@@ -1374,9 +1192,11 @@ class TestGalileoLunaClient:
         )
 
         try:
-            scalar_result = await evaluator.evaluate_with_context("response text", trace)
-            hierarchy_result = await evaluator.evaluate_with_context(
-                invalid_session.model_dump(mode="json"), invalid_session
+            scalar_result = await evaluator.evaluate_with_extensions(
+                "response text", trace, extensions=EXTENSIONS
+            )
+            hierarchy_result = await evaluator.evaluate_with_extensions(
+                invalid_session.model_dump(mode="json"), invalid_session, extensions=EXTENSIONS
             )
         finally:
             await evaluator._client.close()
@@ -1410,6 +1230,7 @@ class TestGalileoLunaClient:
         try:
             with pytest.raises(RecordFactoryError, match="Step.context cannot define"):
                 await client.invoke(
+                    execution_context=GalileoExecutionContext(organization_id="org-1"),
                     scorer_id="scorer-123",
                     scorer_version_id=SCORER_VERSION_ID,
                     input="selected",
@@ -1417,31 +1238,6 @@ class TestGalileoLunaClient:
                 )
         finally:
             await client.close()
-
-    @pytest.mark.asyncio
-    async def test_client_uses_legacy_inputs_when_step_is_missing(self) -> None:
-        from agent_control_evaluator_galileo.luna import GalileoLunaClient
-
-        captured: dict[str, object] = {}
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            captured["body"] = json.loads(request.content.decode())
-            return httpx.Response(200, json={"score": 0.5, "status": "success"})
-
-        with patch.dict(os.environ, LUNA_ENV, clear=True):
-            client = GalileoLunaClient()
-        client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-
-        try:
-            await client.invoke(scorer_id="scorer-123", input="legacy query")
-        finally:
-            await client.close()
-
-        assert captured["body"] == {
-            "scorer_id": "scorer-123",
-            "inputs": {"query": "legacy query", "response": ""},
-            "config": {"request_timeout_seconds": 8.0},
-        }
 
     @pytest.mark.asyncio
     async def test_client_forwards_scorer_version_id_when_configured(self) -> None:
@@ -1459,6 +1255,8 @@ class TestGalileoLunaClient:
 
         try:
             await client.invoke(
+                step=Step(type="llm", name="answer", input="hello"),
+                execution_context=GalileoExecutionContext(organization_id="org-1"),
                 scorer_id="scorer-123",
                 scorer_version_id="version-456",
                 input="hello",
@@ -1484,7 +1282,13 @@ class TestGalileoLunaClient:
         client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
         try:
-            await client.invoke(scorer_id="scorer-123", input="hello")
+            await client.invoke(
+                scorer_version_id=SCORER_VERSION_ID,
+                step=Step(type="llm", name="answer", input="hello"),
+                execution_context=GalileoExecutionContext(organization_id="org-1"),
+                scorer_id="scorer-123",
+                input="hello",
+            )
         finally:
             await client.close()
 
@@ -1503,7 +1307,14 @@ class TestGalileoLunaClient:
             client = GalileoLunaClient()
 
         with pytest.raises(ValueError, match="At least one of input or output must be provided"):
-            await client.invoke(scorer_id="scorer-123", input=empty_value, output=empty_value)
+            await client.invoke(
+                scorer_version_id=SCORER_VERSION_ID,
+                step=Step(type="llm", name="answer", input="hello"),
+                execution_context=GalileoExecutionContext(organization_id="org-1"),
+                scorer_id="scorer-123",
+                input=empty_value,
+                output=empty_value,
+            )
 
 
 class TestLunaEvaluator:
@@ -1521,13 +1332,17 @@ class TestLunaEvaluator:
         from agent_control_evaluator_galileo.luna import LunaEvaluator
 
         with pytest.raises(ValueError, match="GALILEO_API_SECRET_KEY or GALILEO_API_SECRET"):
-            LunaEvaluator.from_dict({"scorer_id": "scorer-123", "threshold": 0.5})
+            LunaEvaluator.from_dict(
+                {"scorer_version_id": "version-123", "scorer_id": "scorer-123", "threshold": 0.5}
+            )
 
     @patch.dict(os.environ, LUNA_ENV, clear=True)
     def test_evaluator_init_accepts_api_secret(self) -> None:
         from agent_control_evaluator_galileo.luna import LunaEvaluator
 
-        evaluator = LunaEvaluator.from_dict({"scorer_id": "scorer-123", "threshold": 0.5})
+        evaluator = LunaEvaluator.from_dict(
+            {"scorer_version_id": "version-123", "scorer_id": "scorer-123", "threshold": 0.5}
+        )
 
         assert evaluator.config.scorer_id == "scorer-123"
 
@@ -1539,6 +1354,7 @@ class TestLunaEvaluator:
 
         evaluator = LunaEvaluator.from_dict(
             {
+                "scorer_version_id": "version-123",
                 "scorer_id": "scorer-123",
                 "scorer_label": "toxicity",
                 "threshold": 0.7,
@@ -1567,6 +1383,7 @@ class TestLunaEvaluator:
         assert result.confidence == 0.82
         assert result.metadata == {
             "scorer_id": "scorer-123",
+            "requested_scorer_version_id": "version-123",
             "scorer_label": "toxicity",
             "score": 0.82,
             "threshold": 0.7,
@@ -1576,6 +1393,7 @@ class TestLunaEvaluator:
             "error_message": None,
         }
         mock_invoke.assert_awaited_once_with(
+            scorer_version_id="version-123",
             scorer_id="scorer-123",
             scorer_label="toxicity",
             input="user prompt",
@@ -1592,7 +1410,12 @@ class TestLunaEvaluator:
 
         # Given: selected scorer data and complete structured runtime context
         evaluator = LunaEvaluator.from_dict(
-            {"scorer_id": "scorer-123", "threshold": 0.5, "operator": "gte"}
+            {
+                "scorer_version_id": "version-123",
+                "scorer_id": "scorer-123",
+                "threshold": 0.5,
+                "operator": "gte",
+            }
         )
         step = Step(
             type="llm",
@@ -1606,15 +1429,19 @@ class TestLunaEvaluator:
         # When: evaluating through the contextual hook
         with patch.object(GalileoLunaClient, "invoke", new_callable=AsyncMock) as mock_invoke:
             mock_invoke.return_value = ScorerInvokeResponse(score=0.8, status="success")
-            result = await evaluator.evaluate_with_context("selected input", step)
+            result = await evaluator.evaluate_with_extensions(
+                "selected input", step, extensions=EXTENSIONS
+            )
 
         # Then: selector-selected data and the complete Step are both forwarded
         assert result.matched is True
         mock_invoke.assert_awaited_once_with(
+            scorer_version_id="version-123",
             scorer_id="scorer-123",
             step=step,
             selected_data="selected input",
             selected_data_payload_field="input",
+            execution_context=GalileoExecutionContext(organization_id="org-1"),
             input="selected input",
             output=None,
             config=None,
@@ -1632,7 +1459,12 @@ class TestLunaEvaluator:
         )
 
         evaluator = LunaEvaluator.from_dict(
-            {"scorer_id": "scorer-123", "threshold": 0.5, "operator": "gte"}
+            {
+                "scorer_version_id": "version-123",
+                "scorer_id": "scorer-123",
+                "threshold": 0.5,
+                "operator": "gte",
+            }
         )
         extensions = {
             "namespace_key": "org-1",
@@ -1650,6 +1482,7 @@ class TestLunaEvaluator:
 
         assert result.matched is True
         mock_invoke.assert_awaited_once_with(
+            scorer_version_id="version-123",
             scorer_id="scorer-123",
             step=Step(type="llm", name="answer", input="prompt"),
             selected_data="selected input",
@@ -1675,7 +1508,9 @@ class TestLunaEvaluator:
             GalileoLunaClient,
         )
 
-        evaluator = LunaEvaluator.from_dict({"scorer_id": "scorer-123"})
+        evaluator = LunaEvaluator.from_dict(
+            {"scorer_version_id": "version-123", "scorer_id": "scorer-123"}
+        )
         extensions = {
             "namespace_key": "org-1",
             "target_type": "log_stream",
@@ -1691,6 +1526,7 @@ class TestLunaEvaluator:
 
         assert result.error is None
         mock_invoke.assert_awaited_once_with(
+            scorer_version_id="version-123",
             scorer_id="scorer-123",
             step=Step(type="llm", name="answer", input="prompt"),
             selected_data="selected input",
@@ -1716,7 +1552,9 @@ class TestLunaEvaluator:
             GalileoLunaClient,
         )
 
-        evaluator = LunaEvaluator.from_dict({"scorer_id": "scorer-123"})
+        evaluator = LunaEvaluator.from_dict(
+            {"scorer_version_id": "version-123", "scorer_id": "scorer-123"}
+        )
         extensions = {
             "namespace_key": "org-1",
             "caller_id": "verified-user-2",
@@ -1733,6 +1571,7 @@ class TestLunaEvaluator:
 
         assert result.error is None
         mock_invoke.assert_awaited_once_with(
+            scorer_version_id="version-123",
             scorer_id="scorer-123",
             step=Step(type="llm", name="answer", input="prompt"),
             selected_data="selected input",
@@ -1755,7 +1594,9 @@ class TestLunaEvaluator:
         from agent_control_evaluator_galileo.luna import LunaEvaluator
         from agent_control_evaluator_galileo.luna.client import GalileoLunaClient
 
-        evaluator = LunaEvaluator.from_dict({"scorer_id": "scorer-123"})
+        evaluator = LunaEvaluator.from_dict(
+            {"scorer_version_id": "version-123", "scorer_id": "scorer-123"}
+        )
         extensions = {
             "target_type": "log_stream",
             "target_id": "run-4",
@@ -1815,7 +1656,12 @@ class TestLunaEvaluator:
         from agent_control_evaluator_galileo.luna.client import GalileoLunaClient
 
         evaluator = LunaEvaluator.from_dict(
-            {"scorer_id": "scorer-123", "threshold": 0.7, "operator": "gte"}
+            {
+                "scorer_version_id": "version-123",
+                "scorer_id": "scorer-123",
+                "threshold": 0.7,
+                "operator": "gte",
+            }
         )
 
         with patch.object(GalileoLunaClient, "invoke", new_callable=AsyncMock) as mock_invoke:
@@ -1830,6 +1676,7 @@ class TestLunaEvaluator:
         assert result.matched is False
         assert result.confidence == 0.2
         mock_invoke.assert_awaited_once_with(
+            scorer_version_id="version-123",
             scorer_id="scorer-123",
             input="hello",
             output=None,
@@ -1844,7 +1691,9 @@ class TestLunaEvaluator:
         from agent_control_evaluator_galileo.luna import LunaEvaluator
         from agent_control_evaluator_galileo.luna.client import GalileoLunaClient
 
-        evaluator = LunaEvaluator.from_dict({"scorer_id": "scorer-123", "threshold": 0.5})
+        evaluator = LunaEvaluator.from_dict(
+            {"scorer_version_id": "version-123", "scorer_id": "scorer-123", "threshold": 0.5}
+        )
 
         with patch.object(GalileoLunaClient, "invoke", new_callable=AsyncMock) as mock_invoke:
             result = await evaluator.evaluate(data)
@@ -1860,7 +1709,9 @@ class TestLunaEvaluator:
         from agent_control_evaluator_galileo.luna import LunaEvaluator
         from agent_control_evaluator_galileo.luna.client import GalileoLunaClient
 
-        evaluator = LunaEvaluator.from_dict({"scorer_id": "scorer-123", "threshold": 0.5})
+        evaluator = LunaEvaluator.from_dict(
+            {"scorer_version_id": "version-123", "scorer_id": "scorer-123", "threshold": 0.5}
+        )
 
         with patch.object(GalileoLunaClient, "invoke", new_callable=AsyncMock) as mock_invoke:
             mock_invoke.side_effect = RuntimeError("service unavailable")
@@ -1881,7 +1732,12 @@ class TestLunaEvaluator:
         from agent_control_evaluator_galileo.luna.client import GalileoLunaClient
 
         evaluator = LunaEvaluator.from_dict(
-            {"scorer_id": "scorer-123", "scorer_label": "toxicity", "threshold": 0.5}
+            {
+                "scorer_version_id": "version-123",
+                "scorer_id": "scorer-123",
+                "scorer_label": "toxicity",
+                "threshold": 0.5,
+            }
         )
         request = httpx.Request(
             "POST",
@@ -1913,3 +1769,68 @@ class TestLunaEvaluator:
         assert result.metadata["http_response_body"] == '{"detail":"busy"}'
         assert result.metadata["http_response_body_truncated"] is False
         assert "token=secret" not in str(result.metadata)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("missing", "expected_error"),
+    [
+        ("step", "requires a runtime step"),
+        ("context", "requires an authenticated execution context"),
+        ("unsupported_type", "requires a supported step type"),
+    ],
+)
+async def test_luna_rejects_incomplete_structured_requests(
+    monkeypatch: pytest.MonkeyPatch, missing: str, expected_error: str
+) -> None:
+    from agent_control_evaluator_galileo.luna import LunaEvaluator
+
+    # Given: a real evaluator transport and an incomplete structured request
+    for key, value in LUNA_ENV.items():
+        monkeypatch.setenv(key, value)
+    config = {"scorer_id": SCORER_ID, "scorer_version_id": SCORER_VERSION_ID}
+    evaluator = LunaEvaluator.from_dict(config)
+    post = AsyncMock()
+    evaluator._client._client = httpx.AsyncClient(transport=httpx.MockTransport(post))
+    step = Step(type="custom" if missing == "unsupported_type" else "llm", name="answer", input="q")
+
+    # When: evaluating without a required field or with an unsupported record type
+    try:
+        if missing == "step":
+            result = await evaluator.evaluate("q")
+        elif missing == "context":
+            result = await evaluator.evaluate_with_context("q", step)
+        else:
+            result = await evaluator.evaluate_with_extensions("q", step, EXTENSIONS)
+    finally:
+        await evaluator.aclose()
+
+    # Then: the explicit validation error is returned before any network request
+    assert result.matched is False
+    assert expected_error in (result.error or "")
+    post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_client_rejects_empty_scorer_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_control_evaluator_galileo.luna import GalileoLunaClient
+
+    # Given: the required scorer version argument is present but empty
+    for key, value in LUNA_ENV.items():
+        monkeypatch.setenv(key, value)
+    client = GalileoLunaClient()
+    post = AsyncMock()
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(post))
+    # When/Then: validation rejects the version without issuing a request
+    try:
+        with pytest.raises(ValueError, match="requires a scorer_version_id"):
+            await client.invoke(
+                scorer_id=SCORER_ID,
+                scorer_version_id="",
+                input="question",
+                step=Step(type="llm", name="answer", input="question"),
+                execution_context=GalileoExecutionContext(organization_id="org-1"),
+            )
+    finally:
+        await client.close()
+    post.assert_not_called()

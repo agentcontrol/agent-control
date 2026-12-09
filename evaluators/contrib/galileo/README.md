@@ -6,15 +6,24 @@ Integration package for Galileo Luna evaluator.
 
 The `galileo.luna2` evaluator ID has been removed. Existing controls that use
 `galileo.luna2` should migrate to `galileo.luna` and update their evaluator
-configuration to use the direct Luna scorer fields. `scorer_id` is required;
-`scorer_label` and `scorer_version_id` are optional. `scorer_version_id` is a
-deprecated optional compatibility identifier; Orbit currently invokes the
-scorer's current default version. The evaluator calls the
-URL configured by `GALILEO_LUNA_INVOKE_URL`; the target must support the Luna
-scorer invoke request/response contract and internal Galileo secret auth. Also
-set `threshold` and `operator` as needed. If you still need the legacy Luna2
-evaluator, pin
-`agent-control-evaluator-galileo <8`.
+configuration to use the direct Luna scorer fields. `scorer_id` and
+`scorer_version_id` are required non-empty configuration fields; `scorer_label`
+is optional. Missing, null, or empty versions are rejected when configuring
+the evaluator.
+The evaluator always sends a structured scorer-invoke request containing a
+serialized Galileo Core record, the scorer version, and authenticated execution
+context from runtime extensions. Missing required context or an unsupported
+step type returns an explicit validation error before sending a request.
+
+The evaluator calls the URL configured by `GALILEO_LUNA_INVOKE_URL`; the target
+must support the structured scorer invoke contract and internal Galileo secret
+auth. Set `threshold` and `operator` as needed. If you still need the legacy
+Luna2 evaluator, pin `agent-control-evaluator-galileo <8`.
+
+`galileo.llm` and `galileo.decision_models` also use structured requests.
+Their availability remains controlled by `GALILEO_FEATURE_FLAG_LLM_EVALUATOR`
+and `GALILEO_FEATURE_FLAG_DECISION_MODELS_EVALUATOR`, respectively. Set the
+corresponding flag to `enabled` to expose either evaluator.
 
 The optional evaluator `config` mirrors Orbit's allowlisted scorer-invoke
 configuration. Supported keys are `threshold`, `score_threshold`, and

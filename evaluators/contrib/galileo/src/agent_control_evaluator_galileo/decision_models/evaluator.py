@@ -12,14 +12,12 @@ from agent_control_models import EvaluatorResult, JSONObject, JSONValue, Step
 
 from .client import (
     DecisionModelsExecutionContext,
-    DecisionModelsInvokeInputs,
     DecisionModelsInvokeResponse,
     GalileoDecisionModelsClient,
 )
 from .config import (
     DecisionModelsEvaluatorConfig,
     decision_models_evaluator_enabled,
-    scorer_invoke_runtime_enabled,
 )
 
 logger = logging.getLogger(__name__)
@@ -55,8 +53,8 @@ class DecisionModelsEvaluator(Evaluator[DecisionModelsEvaluatorConfig]):
 
     @classmethod
     def is_available(cls) -> bool:
-        """Expose Decision Models only when its feature flag and scorer runtime are enabled."""
-        return decision_models_evaluator_enabled() and scorer_invoke_runtime_enabled()
+        """Expose Decision Models only when its evaluator feature flag is enabled."""
+        return decision_models_evaluator_enabled()
 
     def __init__(self, config: DecisionModelsEvaluatorConfig) -> None:
         super().__init__(config)
@@ -64,13 +62,6 @@ class DecisionModelsEvaluator(Evaluator[DecisionModelsEvaluatorConfig]):
 
     async def evaluate(self, data: Any) -> EvaluatorResult:
         """Return an actionable error because Decision Models requires runtime context."""
-        if not scorer_invoke_runtime_enabled() or not self._client.runtime_enabled:
-            return self._error(
-                RuntimeError(
-                    "Galileo scorer-invoke runtime is disabled; galileo.decision_models requires "
-                    "GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME=enabled."
-                )
-            )
         return self._error(
             RuntimeError(
                 "galileo.decision_models requires Step context and authenticated execution "
@@ -106,24 +97,17 @@ class DecisionModelsEvaluator(Evaluator[DecisionModelsEvaluatorConfig]):
         self, data: Any, step: Step, execution_context: DecisionModelsExecutionContext | None
     ) -> EvaluatorResult:
         try:
-            if not scorer_invoke_runtime_enabled() or not self._client.runtime_enabled:
-                raise RuntimeError(
-                    "Galileo scorer-invoke runtime is disabled; galileo.decision_models requires "
-                    "GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME=enabled."
-                )
             if execution_context is None:
                 raise ValueError(
                     "galileo.decision_models requires authenticated execution metadata from "
                     "runtime extensions; Step context alone is not sufficient"
                 )
-            inputs = self._inputs(data, step)
             response = await self._client.invoke(
                 scorer_id=self.config.scorer_id,
                 scorer_version_id=self.config.scorer_version_id,
                 scorer_label=self.config.scorer_label,
                 step=step,
                 execution_context=execution_context,
-                inputs=inputs,
                 timeout=self.get_timeout_seconds(),
                 selected_data=data,
                 payload_field=self.config.payload_field,
@@ -174,23 +158,6 @@ class DecisionModelsEvaluator(Evaluator[DecisionModelsEvaluatorConfig]):
             user_id=user_id if isinstance(user_id, str) and user_id else None,
             project_id=project_id if isinstance(project_id, str) and project_id else None,
             run_id=run_id if isinstance(run_id, str) and run_id else None,
-        )
-
-    @staticmethod
-    def _inputs(data: Any, step: Step) -> DecisionModelsInvokeInputs:
-        """Build the legacy inputs without rejecting valid child-only records."""
-        if isinstance(data, dict) and ("input" in data or "output" in data):
-            query = data.get("input", "")
-            response = data.get("output", "")
-        elif data is not None and data != "":
-            query, response = data, ""
-        else:
-            query, response = step.input, step.output if step.output is not None else ""
-        return DecisionModelsInvokeInputs(
-            query=query,
-            response=response,
-            ground_truth=step.ground_truth,
-            tools=step.tools,
         )
 
     def _matches(self, value: JSONValue) -> bool:

@@ -201,7 +201,7 @@ class LunaEvaluator(Evaluator[LunaEvaluatorConfig]):
         return await self._evaluate(data, step=None)
 
     async def evaluate_with_context(self, data: Any, step: Step) -> EvaluatorResult:
-        """Evaluate selected data while dual-writing the complete runtime step.
+        """Evaluate selected data with the complete runtime step.
 
         Args:
             data: Data selected by the configured control selector.
@@ -266,7 +266,7 @@ class LunaEvaluator(Evaluator[LunaEvaluatorConfig]):
         step: Step | None,
         extensions: JSONObject | None = None,
     ) -> EvaluatorResult:
-        """Run a Luna evaluation with optional structured runtime context."""
+        """Run a Luna evaluation with structured runtime context."""
         input_text, output_text = self._prepare_payload(data)
         if not (_has_text(input_text) or _has_text(output_text)):
             return EvaluatorResult(
@@ -317,17 +317,19 @@ class LunaEvaluator(Evaluator[LunaEvaluatorConfig]):
 
     def _base_metadata(self) -> dict[str, Any]:
         """Build result metadata without implying a requested version executed."""
-        metadata: dict[str, Any] = {"scorer_id": self.config.scorer_id}
-        if self.config.scorer_version_id is not None:
-            metadata["requested_scorer_version_id"] = self.config.scorer_version_id
+        metadata: dict[str, Any] = {
+            "scorer_id": self.config.scorer_id,
+            "requested_scorer_version_id": self.config.scorer_version_id,
+        }
         if self.config.scorer_label is not None:
             metadata["scorer_label"] = self.config.scorer_label
         return metadata
 
     def _scorer_kwargs(self) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {"scorer_id": self.config.scorer_id}
-        if self.config.scorer_version_id is not None:
-            kwargs["scorer_version_id"] = self.config.scorer_version_id
+        kwargs: dict[str, Any] = {
+            "scorer_id": self.config.scorer_id,
+            "scorer_version_id": self.config.scorer_version_id,
+        }
         if self.config.scorer_label is not None:
             kwargs["scorer_label"] = self.config.scorer_label
         return kwargs
