@@ -75,3 +75,34 @@ returns `422 VALIDATION_ERROR` before calling the authorization service.
 This requirement follows Orbit's target-scoped authorization contract. Local
 authentication and generic HTTP upstreams keep their namespace-wide list behavior.
 Unexpected upstream rejections still return `502 AUTH_UPSTREAM_REJECTED`.
+
+### Stream binding step-name filters
+
+Set `GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES=enabled` on the Agent Control
+deployment to allow binding create and update requests to supply one step-name
+filter. The flag defaults to off. The clone-and-bind endpoint accepts the same
+fields in `target_binding`. These writes use the destination stream's existing
+binding permission.
+
+| Input | Effect |
+| --- | --- |
+| Omit both fields | Keep the existing filter on update, or inherit on create |
+| Set both fields to `null` | Inherit the control definition's filter |
+| Set `step_names` to `[]` | Match any step name |
+| Set `step_names` to a list of names | Match the listed names exactly |
+| Set `step_name_regex` | Match the validated RE2 pattern |
+
+A filter update replaces the previous mode. A toggle-only PATCH leaves it
+intact. Binding reads return each populated field, including an empty list.
+The control's stages and step types still apply.
+
+When the flag is on, evaluation, agent initialization, and SDK refresh with a
+target pair use only enabled bindings on that target. Without a target pair,
+agent and policy associations are used. When the flag is off, targeted requests
+use the legacy union of agent, policy, and target associations. Saved filters
+still apply to resolved controls with a binding on the requested target.
+
+Apply the Agent Control migration before deploying the new readers. It adds
+nullable columns and preserves existing binding IDs and uniqueness. A schema
+downgrade removes saved filters, so use the feature flag to pause writes after
+customers have saved them.

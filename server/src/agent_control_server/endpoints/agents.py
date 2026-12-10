@@ -36,6 +36,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth_framework import Operation, Principal, get_authorizer, require_operation
+from ..binding_features import binding_filters_enabled
 from ..db import get_async_db
 from ..errors import (
     APIValidationError,
@@ -679,6 +680,7 @@ async def init_agent(
             namespace_key=namespace_key,
             target_type=request.target_type,
             target_id=request.target_id,
+            bindings_only=binding_filters_enabled(),
         )
         return InitAgentResponse(created=created, controls=controls)
 
@@ -945,6 +947,7 @@ async def init_agent(
         namespace_key=namespace_key,
         target_type=request.target_type,
         target_id=request.target_id,
+        bindings_only=binding_filters_enabled(),
     )
 
     return InitAgentResponse(
@@ -1671,6 +1674,7 @@ async def list_agent_controls(
         namespace_key=namespace_key,
         target_type=target_type,
         target_id=target_id,
+        bindings_only=binding_filters_enabled(),
         rendered_state=rendered_state,
         enabled_state=enabled_state,
     )
