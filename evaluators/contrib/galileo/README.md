@@ -6,10 +6,18 @@ Integration package for Galileo Luna evaluator.
 
 The `galileo.luna2` evaluator ID has been removed. Existing controls that use
 `galileo.luna2` should migrate to `galileo.luna` and update their evaluator
-configuration to use the direct Luna scorer fields. `scorer_id` and
-`scorer_version_id` are required non-empty configuration fields; `scorer_label`
-is optional. Missing, null, or empty versions are rejected when configuring
-the evaluator.
+configuration to use the direct Luna scorer fields. `scorer_id` is required;
+`scorer_label` is optional.
+
+For temporary Assistant draft compatibility, `scorer_version_id` may be omitted
+or null in all three evaluator configurations: `galileo.luna`, `galileo.llm`,
+and `galileo.decision_models`. UI authoring already populates scorer versions.
+A supplied version must be non-empty, and executing callers must populate a
+resolved scorer version before evaluation. Execution without
+a resolved version returns an explicit local error before any HTTP request;
+Agent Control never chooses a default version. Stricter authoring and caller
+resolution requirements will be handled in a follow-up change.
+
 The evaluator always sends a structured scorer-invoke request containing a
 serialized Galileo Core record, the scorer version, and authenticated execution
 context from runtime extensions. Missing required context or an unsupported

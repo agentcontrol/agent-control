@@ -63,7 +63,7 @@ def _evaluator(monkeypatch: pytest.MonkeyPatch, **config: Any) -> DecisionModels
 def test_decision_models_registration_and_required_configuration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Given: the evaluator is available and pinned scorer config is required
+    # Given: the evaluator is available and a scorer identifier is required
     from agent_control_evaluators import get_evaluator, register_evaluator
 
     monkeypatch.setenv("GALILEO_FEATURE_FLAG_DECISION_MODELS_EVALUATOR", "enabled")
@@ -71,8 +71,6 @@ def test_decision_models_registration_and_required_configuration(
     assert get_evaluator("galileo.decision_models") is DecisionModelsEvaluator
     with pytest.raises(ValidationError, match="scorer_id"):
         DecisionModelsEvaluatorConfig(scorer_version_id="version-a")  # type: ignore[call-arg]
-    with pytest.raises(ValidationError, match="scorer_version_id"):
-        DecisionModelsEvaluatorConfig(scorer_id="scorer-a")  # type: ignore[call-arg]
 
 
 def test_decision_models_availability_requires_evaluator_feature_flag(

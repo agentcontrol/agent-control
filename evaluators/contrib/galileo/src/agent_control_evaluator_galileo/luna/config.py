@@ -56,7 +56,7 @@ class LunaEvaluatorConfig(EvaluatorConfig):
 
     Attributes:
         scorer_id: Required scorer identifier for Luna scorer invocation.
-        scorer_version_id: Required scorer version identifier for structured invocation.
+        scorer_version_id: Optional during authoring; must be resolved before execution.
         scorer_label: Optional display/metadata label.
         threshold: Local threshold used by the evaluator for comparison.
         operator: Local comparison operator. Numeric operators use threshold as a number.
@@ -70,9 +70,12 @@ class LunaEvaluatorConfig(EvaluatorConfig):
         min_length=1,
         description="Required scorer identifier for Luna scorer invocation.",
     )
-    scorer_version_id: str = Field(
+    scorer_version_id: str | None = Field(
+        default=None,
         min_length=1,
-        description="Required scorer version identifier for structured Luna invocation.",
+        description=(
+            "Optional when authoring controls; a resolved scorer version is required for execution."
+        ),
     )
     scorer_label: str | None = Field(
         default=None,

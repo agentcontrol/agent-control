@@ -21,10 +21,16 @@ def decision_models_evaluator_enabled() -> bool:
 
 
 class DecisionModelsEvaluatorConfig(EvaluatorConfig):
-    """Pinned Decision Models scorer and local result comparison settings."""
+    """Decision Models scorer configuration with an optional authoring-time version."""
 
     scorer_id: str = Field(min_length=1)
-    scorer_version_id: str = Field(min_length=1)
+    scorer_version_id: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Optional when authoring controls; a resolved scorer version is required for execution."
+        ),
+    )
     scorer_label: str | None = Field(default=None, min_length=1)
     threshold: JSONValue = 0.5
     operator: DecisionModelsOperator = "gte"

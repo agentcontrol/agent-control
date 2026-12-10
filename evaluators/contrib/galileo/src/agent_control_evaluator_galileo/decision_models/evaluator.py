@@ -102,6 +102,8 @@ class DecisionModelsEvaluator(Evaluator[DecisionModelsEvaluatorConfig]):
                     "galileo.decision_models requires authenticated execution metadata from "
                     "runtime extensions; Step context alone is not sufficient"
                 )
+            if self.config.scorer_version_id is None:
+                raise ValueError("Decision Models scorer invocation requires a scorer_version_id.")
             response = await self._client.invoke(
                 scorer_id=self.config.scorer_id,
                 scorer_version_id=self.config.scorer_version_id,

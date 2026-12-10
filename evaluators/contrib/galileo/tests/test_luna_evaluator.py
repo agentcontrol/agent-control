@@ -138,20 +138,6 @@ class TestLunaEvaluatorConfig:
         with pytest.raises(ValidationError, match="scorer_id"):
             LunaEvaluatorConfig(scorer_version_id="version-123", threshold=0.5)
 
-    @pytest.mark.parametrize(
-        "version_config", [{}, {"scorer_version_id": None}, {"scorer_version_id": ""}]
-    )
-    def test_config_requires_non_empty_scorer_version(
-        self, version_config: dict[str, str | None]
-    ) -> None:
-        from agent_control_evaluator_galileo.luna import LunaEvaluator
-
-        # Given: a Luna config with a missing, null, or empty scorer version
-        config = {"scorer_id": "scorer-123", **version_config}
-        # When/Then: configuration validation rejects it before client construction
-        with pytest.raises(ValidationError, match="scorer_version_id"):
-            LunaEvaluator.from_dict(config)
-
     def test_numeric_operator_requires_numeric_threshold(self) -> None:
         from agent_control_evaluator_galileo.luna import LunaEvaluatorConfig
 

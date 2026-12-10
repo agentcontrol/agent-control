@@ -382,6 +382,8 @@ class LlmEvaluator(Evaluator[LlmEvaluatorConfig]):
         return metadata
 
     def _scorer_kwargs(self) -> dict[str, Any]:
+        if self.config.scorer_version_id is None:
+            raise ValueError("LLM scorer invocation requires a scorer_version_id.")
         kwargs: dict[str, Any] = {
             "scorer_id": self.config.scorer_id,
             "scorer_version_id": self.config.scorer_version_id,

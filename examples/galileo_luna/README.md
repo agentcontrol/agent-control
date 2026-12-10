@@ -26,7 +26,7 @@ export GALILEO_LUNA_INVOKE_URL="http://luna-invoke.internal/api/v1/scorers/invok
 
 `GALILEO_API_SECRET` can be used instead of `GALILEO_API_SECRET_KEY` if that is how your deployment exposes the internal Galileo JWT signing secret. `GALILEO_LUNA_INVOKE_URL` can be either the full scorer invoke URL or a service root that serves `/api/v1/scorers/invoke`.
 
-Required scorer settings:
+Required scorer settings for executing this example:
 
 ```bash
 export GALILEO_LUNA_SCORER_ID="your-scorer-uuid"
@@ -40,6 +40,10 @@ export GALILEO_LUNA_SCORER_LABEL="toxicity"            # display/metadata label 
 export GALILEO_LUNA_THRESHOLD="0.5"
 export GALILEO_LUNA_PAYLOAD_FIELD="output"
 ```
+
+Controls may be authored with an omitted or null `scorer_version_id`, but
+callers must resolve it before execution. This example requires an explicit
+version because it executes the scorer.
 
 Luna always sends a structured Galileo record with `scorer_version_id` and
 authenticated execution context from the runtime extensions. Configure the
