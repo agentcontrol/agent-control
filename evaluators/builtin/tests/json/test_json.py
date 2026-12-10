@@ -52,6 +52,20 @@ class TestSchemaValidation:
     """Test JSON Schema validation mode."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("schema_type", "matched"), [("object", True), ("null", False)])
+    async def test_json_null_is_evaluated_against_schema(
+        self, schema_type: str, matched: bool
+    ) -> None:
+        # Given: a JSON evaluator configured with one expected type
+        evaluator = JSONEvaluator(JSONEvaluatorConfig(json_schema={"type": schema_type}))
+
+        # When: evaluating a valid JSON document containing null
+        result = await evaluator.evaluate("null")
+
+        # Then: the schema determines whether the validation fails
+        assert result.matched is matched
+
+    @pytest.mark.asyncio
     async def test_valid_schema(self):
         """Test that valid data passes schema validation."""
         schema = {
