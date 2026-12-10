@@ -7,6 +7,44 @@ import argparse
 import re
 from pathlib import Path
 
+_EMPTY_HOOK_REGISTRATION = (
+    'import { Hooks } from "./types.js";\n\n'
+    "/*\n"
+    " * This file is only ever generated once on the first generation "
+    "and then is free to be modified.\n"
+    " * Any hooks you wish to add should be registered in the initHooks function. "
+    "Feel free to define them\n"
+    " * in this file or in separate files in the hooks folder.\n"
+    " */\n\n"
+    "// @ts-ignore remove this line when you add your first hook and hooks is used\n"
+    "export function initHooks(hooks: Hooks) {\n"
+    "  // Add hooks by calling "
+    "hooks.register{ClientInit/BeforeCreateRequest/BeforeRequest/AfterSuccess/AfterError}Hook\n"
+    "  // with an instance of a hook that implements that specific Hook interface\n"
+    "  // Hooks are registered per SDK instance, "
+    "and are valid for the lifetime of the SDK instance\n"
+    "}\n"
+)
+
+
+def _strip_empty_hook_registration(generated_dir: Path) -> None:
+    """Discard only the exact optional no-op hook scaffold emitted by Speakeasy."""
+    registration_file = generated_dir / "hooks" / "registration.ts"
+    hooks_file = generated_dir / "hooks" / "hooks.ts"
+    if not registration_file.exists() or not hooks_file.exists():
+        return
+    # Do not parse or strip custom hook code, including modified boilerplate.
+    if registration_file.read_text(encoding="utf-8") != _EMPTY_HOOK_REGISTRATION:
+        return
+    hooks = hooks_file.read_text(encoding="utf-8")
+    hook_import = 'import { initHooks } from "./registration.js";\n\n'
+    hook_call = "    initHooks(this);\n"
+    if hooks.count(hook_import) != 1 or hooks.count(hook_call) != 1:
+        return
+    hooks = hooks.replace(hook_import, "").replace(hook_call, "")
+    hooks_file.write_text(hooks, encoding="utf-8")
+    registration_file.unlink()
+
 
 def _strip_generated_validation_error_context_fields(file_path: Path) -> None:
     original = file_path.read_text(encoding="utf-8")
@@ -75,6 +113,7 @@ def _strip_unstable_type_comments(file_path: Path, type_name: str, description: 
 
 def normalize_generated_sdk(_schema_path: Path, generated_dir: Path) -> None:
     """Normalize generated SDK output to keep generation deterministic."""
+    _strip_empty_hook_registration(generated_dir)
     config_file = generated_dir / "lib" / "config.ts"
     if config_file.exists():
         _normalize_sdk_metadata_version(config_file)
