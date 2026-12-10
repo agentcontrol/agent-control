@@ -9,6 +9,12 @@ Built-in evaluators provide common checks like regex matching, list matching, JS
 - `json` evaluator for schema validation
 - `sql` evaluator for query validation
 
+JSON Schemas accept in-document `#` fragment references only. External references
+(including HTTP, HTTPS, file, and relative document paths) are rejected, even in
+unused definitions. Validators do not retrieve network or filesystem resources.
+Schema validation failures return generic messages and an error count without
+schema or instance values.
+
 ## Install
 
 ```bash

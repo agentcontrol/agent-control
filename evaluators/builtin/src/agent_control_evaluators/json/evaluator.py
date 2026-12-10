@@ -2,15 +2,21 @@
 
 import asyncio
 import json
+import logging
+from copy import deepcopy
 from typing import Any
 
 import re2
 from agent_control_models import EvaluatorResult
 from jsonschema import Draft7Validator
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 
 from agent_control_evaluators._base import Evaluator, EvaluatorMetadata
 from agent_control_evaluators._registry import register_evaluator
 from agent_control_evaluators.json.config import JSONEvaluatorConfig
+
+_logger = logging.getLogger(__name__)
 
 
 @register_evaluator
@@ -62,7 +68,12 @@ class JSONEvaluator(Evaluator[JSONEvaluatorConfig]):
 
         # Pre-compile schema validator (thread-safe, immutable)
         if config.json_schema:
-            self._schema_validator = Draft7Validator(config.json_schema)
+            # Recheck at use time as callers can mutate or construct models
+            # without Pydantic validation. Own a snapshot for concurrent reuse.
+            schema = deepcopy(config.json_schema)
+            JSONEvaluatorConfig.validate_json_schema(schema)
+            # An explicit empty registry never retrieves network/file resources.
+            self._schema_validator = Draft7Validator(schema, registry=Registry())
         else:
             self._schema_validator = None
 
@@ -188,26 +199,26 @@ class JSONEvaluator(Evaluator[JSONEvaluatorConfig]):
         if not self._schema_validator:
             return None
 
-        errors = list(self._schema_validator.iter_errors(data))
+        try:
+            errors = list(self._schema_validator.iter_errors(data))
+        except Unresolvable:
+            _logger.warning("JSON evaluator schema reference resolution failed")
+            return EvaluatorResult(
+                matched=False,
+                confidence=0.0,
+                error="JSON Schema reference resolution failed",
+            )
 
         if not errors:
             return None  # Validation passed
 
-        # Build error message
-        error_messages = []
-        for error in errors[:3]:
-            path = ".".join(str(p) for p in error.path) if error.path else "root"
-            error_messages.append(f"{path}: {error.message}")
-
-        message = f"Schema validation failed: {'; '.join(error_messages)}"
-        if len(errors) > 3:
-            message += f" (+{len(errors) - 3} more errors)"
-
+        # Validator messages and paths can expose instance/schema values.
+        _logger.debug("JSON evaluator schema validation failed (count=%d)", len(errors))
         return EvaluatorResult(
             matched=True,
             confidence=1.0,
-            message=message,
-            metadata={"error_count": len(errors), "errors": error_messages},
+            message="Schema validation failed",
+            metadata={"error_count": len(errors)},
         )
 
     def _check_types(self, data: dict | list) -> EvaluatorResult | None:

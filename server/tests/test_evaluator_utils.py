@@ -120,7 +120,7 @@ class TestValidateConfigAgainstSchema:
         # When:/Then
         with pytest.raises(Exception) as exc_info:
             validate_config_against_schema(config, schema)
-        assert "threshold" in str(exc_info.value)
+        assert str(exc_info.value) == "Config schema validation failed"
 
     def test_invalid_config_wrong_type(self) -> None:
         """Given a schema expecting number, when config has string, then raises error."""

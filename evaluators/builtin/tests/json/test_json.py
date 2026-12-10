@@ -71,7 +71,7 @@ class TestSchemaValidation:
         result = await evaluator.evaluate({"id": 1})
         assert result.matched is True  # Failed
         assert "Schema validation failed" in result.message
-        assert "'name' is a required property" in result.message
+        assert result.message == "Schema validation failed"
 
     @pytest.mark.asyncio
     async def test_invalid_schema_wrong_type(self):
@@ -619,9 +619,7 @@ class TestConfigValidation:
 
     def test_invalid_schema_rejected(self):
         """Test that invalid JSON schema is rejected at config time."""
-        from jsonschema.exceptions import SchemaError
-
-        with pytest.raises(SchemaError):
+        with pytest.raises(ValueError, match="Invalid JSON Schema"):
             JSONEvaluatorConfig(json_schema={"type": "invalid-type"})
 
     def test_invalid_type_name_rejected(self):

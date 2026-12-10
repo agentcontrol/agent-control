@@ -11,11 +11,24 @@ The key distinction is:
 """
 
 import json
+import logging
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
-from jsonschema_rs import validator_for
+from agent_control_models.json_schema import validate_local_schema_references
+from jsonschema_rs import ValidationError, Validator, validator_for
+
+_logger = logging.getLogger(__name__)
+
+
+class ConfigSchemaValidationError(ValueError):
+    """A config or its schema could not be validated safely."""
+
+
+def _deny_schema_retrieval(uri: str) -> NoReturn:
+    """Prevent all external retrieval, including HTTP and local files."""
+    raise ValueError("External JSON Schema retrieval is disabled")
 
 
 @dataclass
@@ -108,10 +121,11 @@ def _canonicalize_schema(schema: dict[str, Any]) -> str:
 
 
 @lru_cache(maxsize=256)
-def _get_compiled_validator(schema_json: str) -> Any:
+def _get_compiled_validator(schema_json: str) -> Validator:
     """Compile and cache a validator for the given canonicalized schema."""
     schema = json.loads(schema_json)
-    return validator_for(schema)
+    validate_local_schema_references(schema)
+    return validator_for(schema, retriever=_deny_schema_retrieval)
 
 
 def validate_config_against_schema(config: dict[str, Any], schema: dict[str, Any]) -> None:
@@ -120,12 +134,23 @@ def validate_config_against_schema(config: dict[str, Any], schema: dict[str, Any
     Compiles validators once per distinct schema and reuses them.
 
     Raises:
-        ValidationError: If config doesn't match schema
+        ConfigSchemaValidationError: If the schema is unsafe/invalid or the config
+            doesn't match it. The error never includes schema or config values.
     """
     if not schema:
         return  # Empty schema accepts anything
 
     schema_key = _canonicalize_schema(schema)
-    validator = _get_compiled_validator(schema_key)
-    # Raises jsonschema_rs.ValidationError on failure
-    validator.validate(config)
+    try:
+        validator = _get_compiled_validator(schema_key)
+        validator.validate(config)
+    except (ValueError, TypeError) as exc:
+        # Exception text and tracebacks can contain config values, schemas or
+        # referenced content. Log only a safe diagnostic category server-side.
+        keyword = exc.kind.name if isinstance(exc, ValidationError) else None
+        _logger.warning(
+            "Evaluator config schema validation failed (type=%s, keyword=%s)",
+            type(exc).__name__,
+            keyword,
+        )
+        raise ConfigSchemaValidationError("Config schema validation failed") from None

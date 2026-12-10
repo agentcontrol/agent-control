@@ -1,0 +1,104 @@
+"""Security contracts for untrusted JSON evaluator schemas."""
+
+from unittest.mock import Mock
+
+import pytest
+from agent_control_evaluators.json import JSONEvaluator, JSONEvaluatorConfig
+from pydantic import ValidationError
+
+
+@pytest.mark.parametrize("keyword", ["$ref", "$dynamicRef", "$recursiveRef"])
+@pytest.mark.parametrize(
+    "reference",
+    ["http://127.0.0.1/private", "https://example.invalid/private", "file:///private/schema"],
+)
+def test_json_config_rejects_external_references(
+    monkeypatch: pytest.MonkeyPatch, keyword: str, reference: str
+) -> None:
+    # Given: a schema with an external reference in an unused branch
+    io = Mock(side_effect=AssertionError("Unexpected external I/O"))
+    monkeypatch.setattr("urllib.request.urlopen", io)
+    monkeypatch.setattr("builtins.open", io)
+    schema = {"definitions": {"unused": {keyword: reference}}, "type": "object"}
+
+    # When: validating evaluator config
+    with pytest.raises(ValidationError, match="Only in-document JSON Schema references"):
+        JSONEvaluatorConfig(json_schema=schema)
+
+    # Then: no network/file read occurred
+    io.assert_not_called()
+
+
+def test_evaluator_rechecks_unvalidated_config() -> None:
+    # Given: model_construct intentionally bypasses the public config validator
+    config = JSONEvaluatorConfig.model_construct(json_schema={"$ref": "file:///private/schema"})
+
+    # When / Then: evaluator construction also rejects the unsafe schema
+    with pytest.raises(ValueError, match="Only in-document JSON Schema references"):
+        JSONEvaluator(config)
+
+
+@pytest.mark.asyncio
+async def test_local_fragments_work_without_exposing_validation_values() -> None:
+    # Given: a local reference to a schema containing a private enum value
+    schema = {
+        "definitions": {"value": {"enum": ["PRIVATE_SCHEMA_VALUE"]}},
+        "properties": {"value": {"$ref": "#/definitions/value"}},
+    }
+    evaluator = JSONEvaluator(JSONEvaluatorConfig(json_schema=schema))
+
+    # When: validating both matching and mismatching values
+    valid = await evaluator.evaluate({"value": "PRIVATE_SCHEMA_VALUE"})
+    invalid = await evaluator.evaluate({"value": "PRIVATE_INSTANCE_VALUE"})
+
+    # Then: local refs validate and failures disclose neither value
+    assert valid.matched is False
+    assert invalid.matched is True
+    assert invalid.message == "Schema validation failed"
+    assert invalid.metadata == {"error_count": 1}
+    assert "PRIVATE_" not in invalid.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "reference",
+    ["http://127.0.0.1/private", "https://example.invalid/private", "file:///private/schema"],
+)
+@pytest.mark.asyncio
+async def test_validator_itself_never_retrieves(
+    monkeypatch: pytest.MonkeyPatch, reference: str
+) -> None:
+    # Given: bypass the schema guard internally to exercise the independent registry defense
+    monkeypatch.setattr(
+        JSONEvaluatorConfig, "validate_json_schema", staticmethod(lambda schema: schema)
+    )
+    io = Mock(side_effect=AssertionError("Unexpected external I/O"))
+    monkeypatch.setattr("urllib.request.urlopen", io)
+    monkeypatch.setattr("builtins.open", io)
+    config = JSONEvaluatorConfig.model_construct(json_schema={"$ref": reference})
+    evaluator = JSONEvaluator(config)
+
+    # When: resolution reaches the validator's offline registry
+    result = await evaluator.evaluate({"value": "PRIVATE_INSTANCE_VALUE"})
+
+    # Then: it reports an infrastructure error without retrieving or leaking data
+    assert result.matched is False
+    assert result.error == "JSON Schema reference resolution failed"
+    assert reference not in result.model_dump_json()
+    assert "PRIVATE_" not in result.model_dump_json()
+    io.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_evaluator_owns_schema_snapshot() -> None:
+    # Given: a mutable config retained by the caller
+    config = JSONEvaluatorConfig(json_schema={"type": "object"})
+    evaluator = JSONEvaluator(config)
+    assert config.json_schema is not None
+    config.json_schema["$ref"] = "file:///private/schema"
+
+    # When: evaluating after the caller mutates its schema
+    result = await evaluator.evaluate({})
+
+    # Then: the validated snapshot is still used
+    assert result.matched is False
+    assert result.error is None

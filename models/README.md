@@ -5,6 +5,8 @@ Shared Pydantic models used by the server and SDKs. These models define the API 
 ## What this package provides
 
 - Strongly typed request/response schemas
+- Custom evaluator config schemas support only in-document `#` fragment references;
+  external references are rejected at registration and validation.
 - Consistent validation and serialization across server and SDKs
 - A single source of truth for model changes
 
