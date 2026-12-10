@@ -33,13 +33,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import jwt
-from agent_control_models import JSONObject
+from agent_control_models import JSONObject, JSONValue
 from pydantic import TypeAdapter, ValidationError
 
 _ALGORITHM = "HS256"
 _ISSUER = "agent-control/server"
 _DOMAIN = "runtime"
-_JSON_OBJECT_ADAPTER: TypeAdapter[JSONObject] = TypeAdapter(JSONObject)
+_JSON_OBJECT_ADAPTER: TypeAdapter[JSONObject] = TypeAdapter(dict[str, JSONValue])
 
 
 class RuntimeTokenError(Exception):
