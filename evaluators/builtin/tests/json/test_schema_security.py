@@ -19,7 +19,10 @@ def test_json_config_rejects_external_references(
     io = Mock(side_effect=AssertionError("Unexpected external I/O"))
     monkeypatch.setattr("urllib.request.urlopen", io)
     monkeypatch.setattr("builtins.open", io)
-    schema = {"definitions": {"unused": {keyword: reference}}, "type": "object"}
+    schema = {
+        "definitions": {"unused": {"anyOf": [{keyword: reference}]}},
+        "type": "object",
+    }
 
     # When: validating evaluator config
     with pytest.raises(ValidationError, match="Only in-document JSON Schema references"):
@@ -31,7 +34,9 @@ def test_json_config_rejects_external_references(
 
 def test_evaluator_rechecks_unvalidated_config() -> None:
     # Given: model_construct intentionally bypasses the public config validator
-    config = JSONEvaluatorConfig.model_construct(json_schema={"$ref": "file:///private/schema"})
+    config = JSONEvaluatorConfig.model_construct(
+        json_schema={"properties": {"value": {"$ref": "file:///private/schema"}}}
+    )
 
     # When / Then: evaluator construction also rejects the unsafe schema
     with pytest.raises(ValueError, match="Only in-document JSON Schema references"):
@@ -102,3 +107,81 @@ async def test_evaluator_owns_schema_snapshot() -> None:
     # Then: the validated snapshot is still used
     assert result.matched is False
     assert result.error is None
+
+
+@pytest.mark.parametrize("keyword", ["const", "default", "examples", "enum"])
+@pytest.mark.parametrize("reference_keyword", ["$ref", "$dynamicRef", "$recursiveRef"])
+@pytest.mark.asyncio
+async def test_literal_reference_keys_are_valid_data(
+    monkeypatch: pytest.MonkeyPatch, keyword: str, reference_keyword: str
+) -> None:
+    # Given: a literal object containing both reference-looking and schema-looking keys
+    literal = {
+        reference_keyword: "https://example.com/schema",
+        "properties": {"value": {reference_keyword: "file:///private/schema"}},
+    }
+    payload = [literal] if keyword in {"examples", "enum"} else literal
+    schema = {"type": "object", "properties": {"value": {keyword: payload}}}
+    io = Mock(side_effect=AssertionError("Unexpected external I/O"))
+    monkeypatch.setattr("urllib.request.urlopen", io)
+    monkeypatch.setattr("builtins.open", io)
+
+    # When: constructing and running the evaluator through its public config
+    evaluator = JSONEvaluator(JSONEvaluatorConfig(json_schema=schema))
+    result = await evaluator.evaluate({"value": literal})
+
+    # Then: literal reference keys do not cause rejection or retrieval
+    assert result.matched is False
+    assert result.error is None
+    io.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_local_pointer_into_literal_data_cannot_enable_retrieval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: a local ref targets data that the validator can interpret as a schema
+    schema = {"$ref": "#/default", "default": {"$ref": "https://example.com/schema"}}
+    io = Mock(side_effect=AssertionError("Unexpected external I/O"))
+    monkeypatch.setattr("urllib.request.urlopen", io)
+    monkeypatch.setattr("builtins.open", io)
+    evaluator = JSONEvaluator(JSONEvaluatorConfig(json_schema=schema))
+
+    # When: the validator follows the local pointer
+    result = await evaluator.evaluate({})
+
+    # Then: its offline registry blocks retrieval independently of the walker
+    assert result.matched is False
+    assert result.error == "JSON Schema reference resolution failed"
+    assert "https://example.com/schema" not in result.model_dump_json()
+    io.assert_not_called()
+
+
+@pytest.mark.parametrize("use_local_reference", [False, True])
+@pytest.mark.asyncio
+async def test_ordinary_and_local_schemas_keep_validation_behavior(
+    use_local_reference: bool,
+) -> None:
+    # Given: the same constraint inline or behind a supported local reference
+    constraint = {"type": "integer", "minimum": 0, "title": "PRIVATE_SCHEMA_TITLE"}
+    schema = {
+        "$id": "https://example.invalid/PRIVATE_SCHEMA_ID",
+        "definitions": {"value": constraint},
+        "properties": {
+            "value": {"$ref": "#/definitions/value"} if use_local_reference else constraint
+        },
+    }
+    evaluator = JSONEvaluator(JSONEvaluatorConfig(json_schema=schema))
+
+    # When: validating compatible and incompatible input
+    valid = await evaluator.evaluate({"value": 42})
+    invalid = await evaluator.evaluate({"value": "PRIVATE_INSTANCE_VALUE"})
+
+    # Then: match behavior is unchanged and validation errors remain generic
+    assert valid.matched is False
+    assert valid.error is None
+    assert invalid.matched is True
+    assert invalid.message == "Schema validation failed"
+    assert invalid.metadata == {"error_count": 1}
+    assert "PRIVATE_" not in invalid.model_dump_json()
+    assert "https://example.invalid/" not in invalid.model_dump_json()
