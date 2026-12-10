@@ -617,6 +617,7 @@ def test_patch_control_rename_integrity_error_returns_conflict(
     """DB uniqueness violations during rename should be surfaced as 409 conflicts."""
     control_obj = SimpleNamespace(
         id=1,
+        namespace_key=DEFAULT_NAMESPACE_KEY,
         name="old-control",
         data=deepcopy(VALID_CONTROL_PAYLOAD),
         deleted_at=None,
@@ -662,6 +663,7 @@ def test_patch_control_non_name_integrity_error_returns_500(client: TestClient) 
     """Non-name integrity failures during patch should surface as database errors."""
     control_obj = SimpleNamespace(
         id=1,
+        namespace_key=DEFAULT_NAMESPACE_KEY,
         name="old-control",
         data=deepcopy(VALID_CONTROL_PAYLOAD),
         deleted_at=None,
@@ -2027,7 +2029,7 @@ async def test_set_control_data_selector_without_model_dump_uses_original_serial
         control.id,
         request,
         async_db,
-        principal=Principal(namespace_key=DEFAULT_NAMESPACE_KEY),
+        control=control,
     )
 
     # Then: the update succeeds and uses the original selector serialization

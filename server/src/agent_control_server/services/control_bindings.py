@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import cast
+from uuid import UUID
 
 from agent_control_models.controls import ControlDefinitionRuntime
 from agent_control_models.errors import ErrorCode
@@ -19,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..errors import BadRequestError, ConflictError, NotFoundError
-from ..models import Control, ControlBinding
+from ..models import Control, ControlBinding, controls_projects
 from .evaluator_utils import parse_evaluator_ref_full
 
 
@@ -47,6 +48,7 @@ class ControlBindingsService:
         target_id: str,
         control_id: int,
         enabled: bool = True,
+        project_id: UUID | None = None,
     ) -> ControlBinding:
         """Insert a new binding row.
 
@@ -55,13 +57,16 @@ class ControlBindingsService:
         ``(namespace_key, target_type, target_id, control_id)`` already
         exists.
         """
-        await self._require_control(namespace_key=namespace_key, control_id=control_id)
+        await self._require_control(
+            namespace_key=namespace_key, control_id=control_id, project_id=project_id
+        )
         binding = ControlBinding(
             namespace_key=namespace_key,
             target_type=target_type,
             target_id=target_id,
             control_id=control_id,
             enabled=enabled,
+            project_id=project_id,
         )
         # ``begin_nested`` opens a SAVEPOINT so a unique-constraint
         # collision rolls back only the conflicting insert. A bare
@@ -92,6 +97,7 @@ class ControlBindingsService:
         target_id: str,
         control_id: int,
         enabled: bool = True,
+        project_id: UUID | None = None,
     ) -> tuple[ControlBinding, bool]:
         """Idempotent attach by natural key.
 
@@ -106,7 +112,9 @@ class ControlBindingsService:
         calls return successfully; the create flag is true only for the
         caller whose insert actually wrote the row.
         """
-        await self._require_control(namespace_key=namespace_key, control_id=control_id)
+        await self._require_control(
+            namespace_key=namespace_key, control_id=control_id, project_id=project_id
+        )
         existing = await self._find_by_natural_key(
             namespace_key=namespace_key,
             target_type=target_type,
@@ -115,6 +123,8 @@ class ControlBindingsService:
         )
         if existing is not None:
             existing.enabled = enabled
+            if project_id is not None:
+                existing.project_id = project_id
             await self._db.flush()
             return existing, False
 
@@ -124,6 +134,7 @@ class ControlBindingsService:
             target_id=target_id,
             control_id=control_id,
             enabled=enabled,
+            project_id=project_id,
         )
         # ``begin_nested`` opens a SAVEPOINT so a unique-constraint
         # collision rolls back only the conflicting insert. A bare
@@ -149,6 +160,8 @@ class ControlBindingsService:
             if existing is None:
                 raise
             existing.enabled = enabled
+            if project_id is not None:
+                existing.project_id = project_id
             await self._db.flush()
             return existing, False
 
@@ -359,7 +372,9 @@ class ControlBindingsService:
         await self._db.flush()
         return binding_ids
 
-    async def _require_control(self, *, namespace_key: str, control_id: int) -> None:
+    async def _require_control(
+        self, *, namespace_key: str, control_id: int, project_id: UUID | None
+    ) -> None:
         """Require an active control in this namespace, eligible for target binding.
 
         Bindings attach a control to a target ``(target_type, target_id)``,
@@ -371,14 +386,25 @@ class ControlBindingsService:
         controls here so the misuse surfaces as a clear 400 instead of a
         runtime evaluation failure.
         """
-        stmt = select(Control.id, Control.name, Control.data).where(
+        stmt = select(Control.name, Control.data, Control.is_global).where(
             Control.id == control_id,
             Control.namespace_key == namespace_key,
             Control.deleted_at.is_(None),
-        )
+        ).with_for_update()
         result = await self._db.execute(stmt)
         row = result.first()
-        if row is None:
+        eligible = row is not None
+        if row is not None and not row.is_global:
+            eligible = project_id is not None and bool(
+                await self._db.scalar(
+                    select(controls_projects.c.control_id).where(
+                        controls_projects.c.namespace_key == namespace_key,
+                        controls_projects.c.control_id == control_id,
+                        controls_projects.c.project_id == project_id,
+                    )
+                )
+            )
+        if row is None or not eligible:
             raise NotFoundError(
                 error_code=ErrorCode.CONTROL_NOT_FOUND,
                 detail=f"Control with ID '{control_id}' not found",
@@ -390,7 +416,7 @@ class ControlBindingsService:
                 ),
             )
 
-        _, control_name, control_data = row
+        control_name, control_data, _ = row
         agent_scoped_refs = _agent_scoped_evaluators(control_data)
         if agent_scoped_refs:
             raise BadRequestError(
