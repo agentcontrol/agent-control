@@ -306,3 +306,82 @@ def test_builtin_json_public_config_errors_are_generic(
     assert "http://127.0.0.1/" not in response.text
     assert "https://example.invalid/" not in response.text
     assert "file:///" not in response.text
+
+
+@pytest.mark.parametrize("registration_path", [True, False])
+@pytest.mark.parametrize(
+    "reference",
+    ["https://example.com/schema.json", "file:///tmp/schema.json", "schemas/common.json"],
+)
+def test_documented_external_references_fail_publicly_without_retrieval(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    registration_path: bool,
+    reference: str,
+) -> None:
+    # Given: the exact rejected schema, submitted as config_schema or json_schema
+    schema = {"$ref": reference}
+    name = f"reference-example-{uuid4().hex[:12]}"
+    agent_payload = {
+        "agent": {"agent_name": name},
+        "evaluators": [{"name": "custom", "config_schema": schema}],
+    }
+    data = deepcopy(VALID_CONTROL_PAYLOAD)
+    data["condition"]["evaluator"] = {"name": "json", "config": {"json_schema": schema}}
+    compile_schema = Mock(side_effect=AssertionError("Unsafe schema reached native compiler"))
+    monkeypatch.setattr(evaluator_utils, "validator_for", compile_schema)
+    io = Mock(side_effect=AssertionError("Unexpected external retrieval"))
+    monkeypatch.setattr("urllib.request.urlopen", io)
+    monkeypatch.setattr("builtins.open", io)
+
+    # When: submitting one of the documented rejected examples through its public path
+    if registration_path:
+        response = client.post("/api/v1/agents/initAgent", json=agent_payload)
+    else:
+        response = client.put("/api/v1/controls", json={"name": name, "data": data})
+
+    # Then: rejection is generic, with no reference, schema, or input echoed or retrieved
+    assert response.status_code == 422, response.text
+    assert [error["message"] for error in response.json()["errors"]] == [
+        "Value error, Only in-document JSON Schema references are supported"
+    ]
+    assert reference not in response.text
+    assert '"$ref"' not in response.text
+    assert '"json_schema":' not in response.text
+    io.assert_not_called()
+    compile_schema.assert_not_called()
+
+
+@pytest.mark.parametrize("registration_path", [True, False])
+def test_documented_user_id_reference_succeeds_through_public_paths(
+    client: TestClient, registration_path: bool
+) -> None:
+    # Given: the exact documented in-document reference example
+    schema = {
+        "$defs": {"user_id": {"type": "string"}},
+        "type": "object",
+        "properties": {"user_id": {"$ref": "#/$defs/user_id"}},
+    }
+    name = f"local-reference-{uuid4().hex[:12]}"
+    data = deepcopy(VALID_CONTROL_PAYLOAD)
+    if registration_path:
+        registration = client.post(
+            "/api/v1/agents/initAgent",
+            json={
+                "agent": {"agent_name": name},
+                "evaluators": [{"name": "custom", "config_schema": schema}],
+            },
+        )
+        assert registration.status_code == 200, registration.text
+        data["condition"]["evaluator"] = {
+            "name": f"{name}:custom",
+            "config": {"user_id": "user-42"},
+        }
+    else:
+        data["condition"]["evaluator"] = {"name": "json", "config": {"json_schema": schema}}
+
+    # When: creating a control using the registered schema or builtin JSON config
+    response = client.put("/api/v1/controls", json={"name": name, "data": data})
+
+    # Then: schema registration/config validation and control creation succeed
+    assert response.status_code == 200, response.text

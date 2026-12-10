@@ -19,6 +19,26 @@ references to in-document definitions. Literal data under `const`, `enum`,
 Public schema-validation errors are intentionally generic: they do not expose
 schema contents, instance values, or referenced URLs.
 
+The same reference contract applies to registered evaluators' `config_schema`
+and the builtin JSON evaluator's `json_schema` configuration. These schemas are
+rejected without network or filesystem retrieval:
+
+| Reference | Rejected schema |
+| --- | --- |
+| HTTPS | `{"$ref": "https://example.com/schema.json"}` |
+| File | `{"$ref": "file:///tmp/schema.json"}` |
+| Relative document | `{"$ref": "schemas/common.json"}` |
+
+This in-document reference is accepted and validates `{"user_id": "user-42"}`:
+
+```json
+{
+  "$defs": {"user_id": {"type": "string"}},
+  "type": "object",
+  "properties": {"user_id": {"$ref": "#/$defs/user_id"}}
+}
+```
+
 ## Usage
 
 ```python

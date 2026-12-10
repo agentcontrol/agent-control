@@ -22,6 +22,9 @@ references retain their validation behavior; public errors omit referenced URLs.
 Consumers of detailed schema errors should use the generic message and
 `error_count` instead.
 
+See the [rejected external and accepted in-document schema examples](../../models/README.md#json-schema-compatibility)
+for the contract shared by registered evaluator schemas and `json_schema`.
+
 ## Install
 
 ```bash

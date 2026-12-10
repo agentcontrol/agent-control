@@ -185,3 +185,50 @@ async def test_ordinary_and_local_schemas_keep_validation_behavior(
     assert invalid.metadata == {"error_count": 1}
     assert "PRIVATE_" not in invalid.model_dump_json()
     assert "https://example.invalid/" not in invalid.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "reference",
+    ["https://example.com/schema.json", "file:///tmp/schema.json", "schemas/common.json"],
+)
+def test_documented_external_reference_configs_fail_without_retrieval(
+    monkeypatch: pytest.MonkeyPatch, reference: str
+) -> None:
+    # Given: one of the documented rejected json_schema configurations
+    io = Mock(side_effect=AssertionError("Unexpected external retrieval"))
+    monkeypatch.setattr("urllib.request.urlopen", io)
+    monkeypatch.setattr("builtins.open", io)
+
+    # When: validating the exact example through the public config model
+    with pytest.raises(ValidationError) as exc:
+        JSONEvaluatorConfig(json_schema={"$ref": reference})
+
+    # Then: the validation message is generic and no retrieval occurred
+    assert [error["msg"] for error in exc.value.errors()] == [
+        "Value error, Only in-document JSON Schema references are supported"
+    ]
+    io.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_documented_user_id_reference_validates_without_retrieval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: the exact documented local-reference schema
+    schema = {
+        "$defs": {"user_id": {"type": "string"}},
+        "type": "object",
+        "properties": {"user_id": {"$ref": "#/$defs/user_id"}},
+    }
+    io = Mock(side_effect=AssertionError("Unexpected external retrieval"))
+    monkeypatch.setattr("urllib.request.urlopen", io)
+    monkeypatch.setattr("builtins.open", io)
+
+    # When: constructing the builtin evaluator and validating a matching object
+    evaluator = JSONEvaluator(JSONEvaluatorConfig(json_schema=schema))
+    result = await evaluator.evaluate({"user_id": "user-42"})
+
+    # Then: config and data validation succeed using only in-document resources
+    assert result.matched is False
+    assert result.error is None
+    io.assert_not_called()

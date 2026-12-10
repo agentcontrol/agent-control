@@ -15,6 +15,9 @@ from agent_control_models.server import EvaluatorSchema
         "other.json#/$defs/value",
         "/private/schema.json",
         "",
+        "https://example.com/schema.json",
+        "file:///tmp/schema.json",
+        "schemas/common.json",
     ],
 )
 def test_registration_rejects_nonlocal_references(keyword: str, reference: str) -> None:
@@ -126,4 +129,19 @@ def test_registration_preserves_ordinary_and_local_schemas(use_local_reference: 
     evaluator = EvaluatorSchema(name="custom", config_schema=schema)
 
     # Then: its schema is preserved without rewriting
+    assert evaluator.config_schema == schema
+
+
+def test_registration_accepts_documented_user_id_reference() -> None:
+    # Given: the documented in-document reference example
+    schema = {
+        "$defs": {"user_id": {"type": "string"}},
+        "type": "object",
+        "properties": {"user_id": {"$ref": "#/$defs/user_id"}},
+    }
+
+    # When: registering the schema
+    evaluator = EvaluatorSchema(name="custom", config_schema=schema)
+
+    # Then: the accepted example is preserved
     assert evaluator.config_schema == schema
