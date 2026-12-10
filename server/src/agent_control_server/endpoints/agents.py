@@ -30,7 +30,6 @@ from agent_control_models.server import (
     StepKey,
 )
 from fastapi import APIRouter, Depends, Query, Request
-from jsonschema_rs import ValidationError as JSONSchemaValidationError
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -61,6 +60,7 @@ from ..services.controls import (
     ControlService,
 )
 from ..services.evaluator_utils import (
+    ConfigSchemaValidationError,
     parse_evaluator_ref_full,
     validate_config_against_schema,
 )
@@ -262,10 +262,10 @@ def _validate_controls_for_agent(agent: Agent, controls: list[Control]) -> list[
                         evaluator_cfg.config,
                         registered_ev.config_schema,
                     )
-                except JSONSchemaValidationError as e:
+                except ConfigSchemaValidationError:
                     errors.append(
                         f"Control '{control.name}' invalid config for "
-                        f"'{parsed.local_name}': {e.message}"
+                        f"'{parsed.local_name}': schema validation failed"
                     )
 
     return errors

@@ -19,7 +19,7 @@ import { SDKValidationError } from "./errors/sdk-validation-error.js";
  */
 export type EvaluatorSchema = {
   /**
-   * JSON Schema for evaluator config validation
+   * JSON Schema for evaluator config validation; only in-document (#) references
    */
   configSchema?: { [k: string]: any } | undefined;
   /**

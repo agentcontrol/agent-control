@@ -36,7 +36,6 @@ from agent_control_models.server import (
     ValidateControlDataResponse,
 )
 from fastapi import APIRouter, Depends, Query, Request
-from jsonschema_rs import ValidationError as JSONSchemaValidationError
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -67,6 +66,7 @@ from ..services.control_templates import (
 )
 from ..services.controls import ControlService
 from ..services.evaluator_utils import (
+    ConfigSchemaValidationError,
     parse_evaluator_ref_full,
     validate_config_against_schema,
 )
@@ -566,7 +566,7 @@ async def _validate_control_definition(
                         evaluator_spec.config,
                         evaluator.config_schema,
                     )
-                except JSONSchemaValidationError:
+                except ConfigSchemaValidationError:
                     raise APIValidationError(
                         error_code=ErrorCode.INVALID_CONFIG,
                         detail=f"Config validation failed for evaluator '{evaluator_ref}'",
