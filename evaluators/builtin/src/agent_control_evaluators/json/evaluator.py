@@ -5,7 +5,7 @@ import json
 from typing import Any
 
 import re2
-from agent_control_models import EvaluatorResult
+from agent_control_models import EvaluatorResult, JsonValue
 from jsonschema import Draft7Validator
 
 from agent_control_evaluators._base import Evaluator, EvaluatorMetadata
@@ -107,9 +107,6 @@ class JSONEvaluator(Evaluator[JSONEvaluatorConfig]):
         if parse_error:
             return self._handle_parse_error(parse_error)
 
-        # Type narrowing: if no parse error, parsed_data is guaranteed to be valid
-        assert parsed_data is not None
-
         # 2. JSON Schema Validation (comprehensive structure check)
         if self._schema_validator:
             schema_result = self._check_schema(parsed_data)
@@ -147,8 +144,8 @@ class JSONEvaluator(Evaluator[JSONEvaluatorConfig]):
             message="JSON validation passed all checks",
         )
 
-    def _parse_json(self, data: Any) -> tuple[dict | list | None, str | None]:
-        """Parse input to JSON. Returns (parsed_data, error_message)."""
+    def _parse_json(self, data: Any) -> tuple[JsonValue, str | None]:
+        """Parse input to JSON. A text document containing null parses successfully."""
         if data is None:
             return None, "Input data is None"
 
@@ -183,7 +180,7 @@ class JSONEvaluator(Evaluator[JSONEvaluatorConfig]):
                 message=f"Invalid JSON blocked: {error}",
             )
 
-    def _check_schema(self, data: dict | list) -> EvaluatorResult | None:
+    def _check_schema(self, data: JsonValue) -> EvaluatorResult | None:
         """Validate against JSON Schema. Returns error result or None."""
         if not self._schema_validator:
             return None
@@ -210,7 +207,7 @@ class JSONEvaluator(Evaluator[JSONEvaluatorConfig]):
             metadata={"error_count": len(errors), "errors": error_messages},
         )
 
-    def _check_types(self, data: dict | list) -> EvaluatorResult | None:
+    def _check_types(self, data: JsonValue) -> EvaluatorResult | None:
         """Validate field types. Returns error result or None."""
         if not self.config.field_types:
             return None
@@ -267,7 +264,7 @@ class JSONEvaluator(Evaluator[JSONEvaluatorConfig]):
             metadata={"error_count": len(errors), "errors": errors},
         )
 
-    def _check_required(self, data: dict | list) -> EvaluatorResult | None:
+    def _check_required(self, data: JsonValue) -> EvaluatorResult | None:
         """Validate required fields are present. Returns error result or None."""
         if not self.config.required_fields:
             return None
@@ -299,7 +296,7 @@ class JSONEvaluator(Evaluator[JSONEvaluatorConfig]):
             metadata={"missing_count": len(missing), "missing_fields": missing},
         )
 
-    def _check_constraints(self, data: dict | list) -> EvaluatorResult | None:
+    def _check_constraints(self, data: JsonValue) -> EvaluatorResult | None:
         """Validate field constraints (ranges, enums, string length)."""
         if not self.config.field_constraints:
             return None
@@ -398,7 +395,7 @@ class JSONEvaluator(Evaluator[JSONEvaluatorConfig]):
             metadata={"error_count": len(errors), "errors": errors},
         )
 
-    def _check_patterns(self, data: dict | list) -> EvaluatorResult | None:
+    def _check_patterns(self, data: JsonValue) -> EvaluatorResult | None:
         """Validate field values match patterns. Returns error result or None."""
         if not self._compiled_patterns:
             return None

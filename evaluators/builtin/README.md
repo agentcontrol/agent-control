@@ -9,6 +9,9 @@ Built-in evaluators provide common checks like regex matching, list matching, JS
 - `json` evaluator for schema validation
 - `sql` evaluator for query validation
 
+The JSON evaluator checks the text document `null` against the configured JSON
+Schema. A Python `None` input represents missing input.
+
 ## Install
 
 ```bash
