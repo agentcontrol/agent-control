@@ -160,6 +160,7 @@ async def create_control_binding(
         target_id=request.target_id,
         control_id=request.control_id,
         enabled=request.enabled,
+        project_id=principal.project_id,
     )
     await db.commit()
     await db.refresh(binding)
@@ -371,6 +372,7 @@ async def upsert_control_binding_by_key(
         target_id=request.target_id,
         control_id=request.control_id,
         enabled=request.enabled,
+        project_id=principal.project_id,
     )
     await db.commit()
     await db.refresh(binding)

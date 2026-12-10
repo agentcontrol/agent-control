@@ -1,4 +1,5 @@
 import datetime as dt
+import os
 import uuid
 from copy import deepcopy
 from typing import Any
@@ -11,6 +12,7 @@ from agent_control_models.server import (
     CloneAndBindControlRequest,
     CloneAndBindControlResponse,
     ControlAttachments,
+    ControlProjectsResponse,
     ControlSummary,
     ControlVersionSummary,
     CreateControlRequest,
@@ -32,6 +34,7 @@ from agent_control_models.server import (
     SetControlDataResponse,
     SlugName,
     TargetAttachmentRef,
+    UpdateControlProjectsRequest,
     ValidateControlDataRequest,
     ValidateControlDataResponse,
 )
@@ -43,8 +46,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth_framework import Operation, Principal, get_authorizer, require_operation
+from ..auth_framework.core import IdentityResolver
 from ..auth_framework.target_context import complete_target_context
-from ..db import get_async_db
+from ..db import AsyncSessionLocal, get_async_db
 from ..errors import (
     APIError,
     APIValidationError,
@@ -54,7 +58,7 @@ from ..errors import (
     NotFoundError,
 )
 from ..logging_utils import get_logger
-from ..models import Agent, AgentData
+from ..models import Agent, AgentData, Control
 from ..services.condition_traversal import iter_condition_leaves_with_paths
 from ..services.control_bindings import ControlBindingsService
 from ..services.control_definitions import parse_control_definition_or_api_error
@@ -111,6 +115,145 @@ def _ensure_same_namespace_authorization(
     )
 
 
+def _project_authoring_enabled() -> bool:
+    return os.getenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES") == "enabled"
+
+
+async def _authorize_control_sharing(
+    request: Request, control_id: int, desired: set[uuid.UUID] | None = None
+) -> tuple[str, ControlProjectsResponse]:
+    operation = Operation.PROJECT_CONTROLS_SHARE
+    authorizer = get_authorizer(operation)
+    if (
+        not _project_authoring_enabled()
+        or not isinstance(authorizer, IdentityResolver)
+        or not authorizer.binding_target_authorization
+    ):
+        raise ForbiddenError(
+            error_code=ErrorCode.AUTH_INSUFFICIENT_PRIVILEGES,
+            detail="Project sharing is unavailable.",
+        )
+    identity = await authorizer.resolve_identity(request, operation)
+    async with AsyncSessionLocal() as db:
+        service = ControlService(db)
+        control = await service.get_active_control_or_404(
+            control_id,
+            namespace_key=identity.namespace_key,
+            include_project_controls=True,
+            for_update=True,
+        )
+        current = set() if control.is_global else await service.get_project_ids(control)
+        version = control.sharing_version
+    if not current:
+        raise NotFoundError(
+            error_code=ErrorCode.CONTROL_NOT_FOUND,
+            detail="A project-associated control with an active sharing scope was not found.",
+            resource="Control",
+        )
+    changed = current ^ desired if desired is not None else set()
+    principal = await authorizer.authorize(
+        request,
+        operation,
+        {
+            "current_project_ids": [str(id_) for id_ in sorted(current)],
+            "changed_project_ids": [str(id_) for id_ in sorted(changed)],
+        },
+    )
+    _ensure_same_namespace_authorization(identity, principal)
+    sharing = ControlProjectsResponse(project_ids=sorted(current), version=version)
+    return identity.namespace_key, sharing
+
+
+@router.get("/{control_id}/projects", response_model=ControlProjectsResponse)
+async def get_control_projects(control_id: int, request: Request) -> ControlProjectsResponse:
+    """Read a control's sharing scope as a project sharing manager."""
+    _, sharing = await _authorize_control_sharing(request, control_id)
+    return sharing
+
+
+@router.put("/{control_id}/projects", response_model=ControlProjectsResponse)
+async def update_control_projects(
+    control_id: int,
+    request: UpdateControlProjectsRequest,
+    http_request: Request,
+    db: AsyncSession = Depends(get_async_db),
+) -> ControlProjectsResponse:
+    """Replace the project list after checking changed projects and remaining bindings."""
+    desired = set(request.project_ids)
+    namespace_key, sharing = await _authorize_control_sharing(http_request, control_id, desired)
+    service = ControlService(db)
+    control = await service.get_active_control_or_404(
+        control_id, namespace_key=namespace_key, for_update=True, include_project_controls=True
+    )
+    if control.is_global or control.sharing_version != sharing.version or (
+        sharing.version != request.expected_version
+    ):
+        raise ConflictError(
+            error_code=ErrorCode.VALIDATION_ERROR,
+            detail="The project list has changed. Reload the sharing settings and retry.",
+        )
+    await service.replace_project_links(
+        control, current_ids=set(sharing.project_ids), project_ids=desired
+    )
+    await db.commit()
+    return ControlProjectsResponse(project_ids=sorted(desired), version=control.sharing_version)
+
+
+async def _authorize_control_update(
+    request: Request, control_id: int, db: AsyncSession = Depends(get_async_db)
+) -> Control:
+    service = ControlService(db)
+    authorizer = get_authorizer(Operation.CONTROLS_UPDATE)
+    if (
+        not _project_authoring_enabled()
+        or not isinstance(authorizer, IdentityResolver)
+        or not authorizer.binding_target_authorization
+    ):
+        principal = await authorizer.authorize(request, Operation.CONTROLS_UPDATE)
+        return await service.get_active_control_or_404(
+            control_id, namespace_key=principal.namespace_key, for_update=True
+        )
+
+    identity = await authorizer.resolve_identity(request, Operation.CONTROLS_UPDATE)
+    async with AsyncSessionLocal() as scope_db:
+        scope_service = ControlService(scope_db)
+        current = await scope_service.get_active_control_or_404(
+            control_id, namespace_key=identity.namespace_key, include_project_controls=True
+        )
+        is_global = current.is_global
+        project_ids = set() if is_global else await scope_service.get_project_ids(current)
+
+    if is_global:
+        principal = await authorizer.authorize(request, Operation.CONTROLS_UPDATE)
+    elif project_ids:
+        principal = await get_authorizer(Operation.PROJECT_CONTROLS_UPDATE).authorize(
+            request,
+            Operation.PROJECT_CONTROLS_UPDATE,
+            {"project_ids": [str(project_id) for project_id in sorted(project_ids)]},
+        )
+    else:
+        raise NotFoundError(
+            error_code=ErrorCode.CONTROL_NOT_FOUND, detail="Control not found.", resource="Control"
+        )
+
+    _ensure_same_namespace_authorization(identity, principal)
+    control = await service.get_active_control_or_404(
+        control_id,
+        namespace_key=identity.namespace_key,
+        for_update=True,
+        include_project_controls=True,
+    )
+    if control.is_global != is_global or (
+        not is_global and await service.get_project_ids(control) != project_ids
+    ):
+        raise ConflictError(
+            error_code=ErrorCode.VALIDATION_ERROR,
+            detail="Control project access changed while the edit was being authorized.",
+            hint="Reload the control and retry.",
+        )
+    return control
+
+
 async def _clone_and_bind_context(request: Request) -> dict[str, Any]:
     """Validate the clone target before requesting binding authorization."""
     try:
@@ -143,11 +286,24 @@ def _attachment_target_context(request: Request) -> dict[str, str] | None:
     )
 
 
-async def _optional_attachment_target_principal(request: Request) -> Principal | None:
-    include_attachments = request.query_params.get("include_attachments")
-    if include_attachments is None:
+async def _catalog_org_principal(
+    request: Request, eligible_for_target: bool = False
+) -> Principal | None:
+    try:
+        return await get_authorizer(Operation.CONTROLS_READ).authorize(
+            request, Operation.CONTROLS_READ
+        )
+    except ForbiddenError:
+        if not eligible_for_target:
+            raise
         return None
-    if include_attachments.lower() not in _TRUE_QUERY_VALUES:
+
+
+async def _optional_attachment_target_principal(
+    request: Request, eligible_for_target: bool = False
+) -> Principal | None:
+    include_attachments = request.query_params.get("include_attachments", "")
+    if not eligible_for_target and include_attachments.lower() not in _TRUE_QUERY_VALUES:
         return None
     target_context = _attachment_target_context(request)
     if target_context is None:
@@ -669,8 +825,8 @@ async def render_control_template(
 )
 async def create_control(
     request: CreateControlRequest,
+    http_request: Request,
     db: AsyncSession = Depends(get_async_db),
-    principal: Principal = Depends(require_operation(Operation.CONTROLS_CREATE)),
 ) -> CreateControlResponse:
     """
     Create a new control with a unique name.
@@ -689,6 +845,25 @@ async def create_control(
         HTTPException 409: Control with this name already exists
         HTTPException 500: Database error during creation
     """
+    project_ids = set(request.project_ids or [])
+    if project_ids:
+        operation = Operation.PROJECT_CONTROLS_CREATE
+        authorizer = get_authorizer(operation)
+        if (
+            not _project_authoring_enabled()
+            or not isinstance(authorizer, IdentityResolver)
+            or not authorizer.binding_target_authorization
+        ):
+            raise ForbiddenError(
+                error_code=ErrorCode.AUTH_INSUFFICIENT_PRIVILEGES,
+                detail="Project-associated control creation is unavailable.",
+            )
+        principal = await authorizer.authorize(
+            http_request, operation, {"project_ids": [str(id_) for id_ in sorted(project_ids)]}
+        )
+    else:
+        operation = Operation.CONTROLS_CREATE
+        principal = await get_authorizer(operation).authorize(http_request, operation)
     control_service = ControlService(db)
 
     # Uniqueness check
@@ -715,6 +890,7 @@ async def create_control(
         namespace_key=namespace_key,
         name=request.name,
         data=control_data,
+        is_global=not project_ids,
     )
     try:
         await control_service.create_version(
@@ -722,6 +898,7 @@ async def create_control(
             event_type="created",
             note="Initial creation",
         )
+        await control_service.add_project_links(control, project_ids)
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -1040,7 +1217,7 @@ async def set_control_data(
     control_id: int,
     request: SetControlDataRequest,
     db: AsyncSession = Depends(get_async_db),
-    principal: Principal = Depends(require_operation(Operation.CONTROLS_UPDATE)),
+    control: Control = Depends(_authorize_control_update),
 ) -> SetControlDataResponse:
     """
     Update the configuration data for a control.
@@ -1061,14 +1238,10 @@ async def set_control_data(
         HTTPException 500: Database error during update
     """
     control_service = ControlService(db)
-    control = await control_service.get_active_control_or_404(
-        control_id, namespace_key=principal.namespace_key, for_update=True
-    )
-
     control_def = await _materialize_control_input(
         request.data,
         db=db,
-        namespace_key=principal.namespace_key,
+        namespace_key=control.namespace_key,
         current_payload=control.data,
         control_id=control_id,
     )
@@ -1164,6 +1337,10 @@ async def list_controls(
             "listed control."
         ),
     ),
+    eligible_for_target: bool = Query(
+        False,
+        description="Include eligible unattached controls for the specified stream.",
+    ),
     attachment_target_type: str | None = Query(
         None,
         min_length=1,
@@ -1187,7 +1364,7 @@ async def list_controls(
         ),
     ),
     db: AsyncSession = Depends(get_async_db),
-    principal: Principal = Depends(require_operation(Operation.CONTROLS_READ)),
+    principal: Principal | None = Depends(_catalog_org_principal),
     target_principal: Principal | None = Depends(_optional_attachment_target_principal),
 ) -> ListControlsResponse:
     """
@@ -1220,11 +1397,27 @@ async def list_controls(
         GET /controls?limit=10&enabled=true&step_type=tool
     """
     _validate_attachment_filters(
-        include_attachments=include_attachments,
+        include_attachments=include_attachments or eligible_for_target,
         attachment_target_type=attachment_target_type,
         attachment_target_id=attachment_target_id,
     )
-    if target_principal is not None:
+    if eligible_for_target:
+        if not _project_authoring_enabled():
+            raise ForbiddenError(
+                error_code=ErrorCode.AUTH_INSUFFICIENT_PRIVILEGES,
+                detail="The stream control catalog is unavailable.",
+            )
+        if target_principal is None:
+            raise APIValidationError(
+                error_code=ErrorCode.VALIDATION_ERROR,
+                detail="A stream target is required for the eligible control catalog.",
+            )
+        if target_principal.project_id is None:
+            raise ForbiddenError(
+                error_code=ErrorCode.AUTH_INSUFFICIENT_PRIVILEGES,
+                detail="The authorization provider did not resolve the stream project.",
+            )
+    if target_principal is not None and principal is not None:
         _ensure_same_namespace_authorization(
             principal,
             target_principal,
@@ -1239,8 +1432,10 @@ async def list_controls(
         )
 
     control_service = ControlService(db)
-    namespace_key = principal.namespace_key
-    filter_by_attachment = target_principal is not None and (
+    namespace_principal = target_principal if eligible_for_target else principal
+    assert namespace_principal is not None  # the corresponding authorization succeeded
+    namespace_key = namespace_principal.namespace_key
+    filter_by_attachment = not eligible_for_target and target_principal is not None and (
         attachment_target_type is not None or attachment_target_id is not None
     )
     page = await control_service.list_controls_page(
@@ -1257,10 +1452,17 @@ async def list_controls(
         tag=tag,
         attachment_target_type=attachment_target_type if filter_by_attachment else None,
         attachment_target_id=attachment_target_id if filter_by_attachment else None,
+        catalog_project_id=(
+            target_principal.project_id if eligible_for_target and target_principal else None
+        ),
+        include_global=principal is not None,
     )
-    usage_by_control_id = await control_service.list_control_usage(
-        [control.id for control in page.controls],
-        namespace_key=namespace_key,
+    usage_by_control_id = (
+        {}
+        if eligible_for_target
+        else await control_service.list_control_usage(
+            [control.id for control in page.controls], namespace_key=namespace_key
+        )
     )
     attachments_by_control_id = (
         await control_service.list_control_attachments(
@@ -1269,6 +1471,7 @@ async def list_controls(
             target_type=attachment_target_type,
             target_id=attachment_target_id,
             include_targets=target_principal is not None,
+            include_direct=not eligible_for_target,
         )
         if include_attachments
         else {}
@@ -1286,6 +1489,7 @@ async def list_controls(
             ControlSummary(
                 id=ctrl.id,
                 name=ctrl.name,
+                is_global=ctrl.is_global if eligible_for_target else None,
                 cloned_from_control_id=ctrl.cloned_from_control_id,
                 description=(
                     data.get("description")
@@ -1514,7 +1718,7 @@ async def patch_control(
     control_id: int,
     request: PatchControlRequest,
     db: AsyncSession = Depends(get_async_db),
-    principal: Principal = Depends(require_operation(Operation.CONTROLS_UPDATE)),
+    control: Control = Depends(_authorize_control_update),
 ) -> PatchControlResponse:
     """
     Update control metadata (name and/or enabled status).
@@ -1538,10 +1742,7 @@ async def patch_control(
         HTTPException 500: Database error during update
     """
     control_service = ControlService(db)
-    namespace_key = principal.namespace_key
-    control = await control_service.get_active_control_or_404(
-        control_id, namespace_key=namespace_key, for_update=True
-    )
+    namespace_key = control.namespace_key
     parsed_control = _parse_stored_control_data(
         control.data,
         control_name=control.name,

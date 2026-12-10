@@ -181,6 +181,12 @@ async def _load_engine_controls(
             namespace_key=namespace_key,
             target_type=request.target_type,
             target_id=request.target_id,
+            target_project_id=(
+                principal.project_id
+                if principal.target_id == request.target_id
+                and principal.target_type == request.target_type
+                else None
+            ),
             allow_invalid_step_name_regex=True,
         )
 

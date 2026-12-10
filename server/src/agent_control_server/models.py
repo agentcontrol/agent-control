@@ -1,5 +1,6 @@
 import datetime as dt
 from typing import Any
+from uuid import UUID
 
 from agent_control_models.agent import StepSchema, normalize_agent_name
 from agent_control_models.base import BaseModel
@@ -19,6 +20,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    Uuid,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -196,6 +198,8 @@ class Control(Base):
         String(255), nullable=False, server_default=_NAMESPACE_SERVER_DEFAULT
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
+    is_global: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
+    sharing_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
     # JSONB payload describing control specifics
     data: Mapped[dict[str, Any]] = mapped_column(
         JSONB, server_default=text("'{}'::jsonb"), nullable=False
@@ -218,6 +222,22 @@ class Control(Base):
     agents: Mapped[list["Agent"]] = relationship(
         "Agent", secondary=lambda: agent_controls, back_populates="controls"
     )
+
+
+controls_projects = Table(
+    "controls_projects",
+    Base.metadata,
+    Column("namespace_key", String(255), primary_key=True),
+    Column("control_id", Integer, primary_key=True),
+    Column("project_id", Uuid(), primary_key=True),
+    ForeignKeyConstraint(
+        ["namespace_key", "control_id"],
+        ["controls.namespace_key", "controls.id"],
+        name="controls_projects_control_fkey",
+        ondelete="CASCADE",
+    ),
+    Index("ix_controls_projects_namespace_project", "namespace_key", "project_id"),
+)
 
 
 class ControlVersion(Base):
@@ -344,6 +364,7 @@ class ControlBinding(Base):
     )
     target_type: Mapped[str] = mapped_column(Text, nullable=False)
     target_id: Mapped[str] = mapped_column(Text, nullable=False)
+    project_id: Mapped[UUID | None] = mapped_column(Uuid(), nullable=True)
     control_id: Mapped[int] = mapped_column(Integer, nullable=False)
     enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("TRUE")

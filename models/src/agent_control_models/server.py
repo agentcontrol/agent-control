@@ -3,6 +3,7 @@ from enum import StrEnum
 from typing import Annotated, Any, Self
 
 from pydantic import (
+    UUID4,
     BeforeValidator,
     ConfigDict,
     Field,
@@ -180,6 +181,22 @@ class CreateControlRequest(BaseModel):
         ...,
         description="Control definition to validate and store during creation",
     )
+    project_ids: list[UUID4] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=100,
+        description="Projects to share the new control with. Omit for an organization control.",
+    )
+
+
+class UpdateControlProjectsRequest(BaseModel):
+    project_ids: list[UUID4] = Field(min_length=1, max_length=100)
+    expected_version: int = Field(ge=1)
+
+
+class ControlProjectsResponse(BaseModel):
+    project_ids: list[UUID4]
+    version: int
 
 
 class InitAgentRequest(BaseModel):
@@ -565,6 +582,11 @@ class ControlSummary(BaseModel):
     name: str = Field(..., description="Control name")
     cloned_from_control_id: int | None = Field(
         None, description="Source control ID when this control is a clone."
+    )
+    is_global: bool | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Whether this control is organization-wide. Included in the stream catalog.",
     )
     description: str | None = Field(None, description="Control description")
     enabled: bool = Field(True, description="Whether control is enabled")
