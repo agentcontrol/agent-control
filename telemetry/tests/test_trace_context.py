@@ -1,10 +1,10 @@
 """Tests for the telemetry trace context provider contract."""
 
-from typing import Any
+from typing import cast
 
 import pytest
-
 from agent_control_telemetry.trace_context import (
+    TraceContext,
     clear_trace_context_provider,
     get_trace_context_from_provider,
     set_trace_context_provider,
@@ -38,6 +38,8 @@ def test_get_trace_context_from_provider_returns_registered_context() -> None:
     ("provider_result"),
     [
         None,
+        "trace-123",
+        ["trace-123", "span-456"],
         {"trace_id": "trace-123"},
         {"span_id": "span-456"},
         {"trace_id": 123, "span_id": "span-456"},
@@ -49,10 +51,10 @@ def test_get_trace_context_from_provider_returns_registered_context() -> None:
     ],
 )
 def test_get_trace_context_from_provider_rejects_invalid_results(
-    provider_result: dict[str, Any] | None,
+    provider_result: object,
 ) -> None:
     # Given: a provider that returns an invalid trace-context payload
-    set_trace_context_provider(lambda: provider_result)  # type: ignore[arg-type]
+    set_trace_context_provider(lambda: cast(TraceContext, provider_result))
 
     # When: reading the current trace context
     trace_context = get_trace_context_from_provider()

@@ -32,7 +32,7 @@ def get_trace_context_from_provider() -> TraceContext | None:
     except Exception:
         return None
 
-    if trace_context is None:
+    if not isinstance(trace_context, dict):
         return None
 
     trace_id = trace_context.get("trace_id")
