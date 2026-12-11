@@ -49,7 +49,7 @@ from time import perf_counter
 from typing import Any, Literal, TypedDict
 
 import httpx
-from agent_control_models import JSONObject
+from agent_control_models import JSONObject, JSONValue
 from agent_control_models.errors import ErrorCode, ErrorReason
 from fastapi import Request
 from prometheus_client import Counter, Histogram
@@ -91,7 +91,7 @@ _AUTH_UPSTREAM_ATTEMPT_DURATION = Histogram(
     "Duration of auth upstream HTTP attempts made by Agent Control.",
     ("operation", "outcome"),
 )
-_JSON_OBJECT_ADAPTER: TypeAdapter[JSONObject] = TypeAdapter(JSONObject)
+_JSON_OBJECT_ADAPTER: TypeAdapter[JSONObject] = TypeAdapter(dict[str, JSONValue])
 _TARGET_ID_ADAPTER: TypeAdapter[UUID4] = TypeAdapter(UUID4)
 _VALID_TARGET_TYPES = frozenset({"log_stream", "agent_stream"})
 

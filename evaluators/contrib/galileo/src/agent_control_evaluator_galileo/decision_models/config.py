@@ -12,13 +12,7 @@ from pydantic import Field, model_validator
 DecisionModelsOperator = Literal["gt", "gte", "lt", "lte", "eq", "ne", "contains", "any"]
 DecisionModelsPayloadField = Literal["input", "output"]
 _NUMERIC_OPERATORS = frozenset({"gt", "gte", "lt", "lte"})
-SCORER_INVOKE_RUNTIME_FLAG_ENV = "GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME"
 DECISION_MODELS_EVALUATOR_FLAG_ENV = "GALILEO_FEATURE_FLAG_DECISION_MODELS_EVALUATOR"
-
-
-def scorer_invoke_runtime_enabled() -> bool:
-    """Return whether structured runtime data is enabled for Decision Models requests."""
-    return os.getenv(SCORER_INVOKE_RUNTIME_FLAG_ENV) == "enabled"
 
 
 def decision_models_evaluator_enabled() -> bool:
@@ -27,10 +21,16 @@ def decision_models_evaluator_enabled() -> bool:
 
 
 class DecisionModelsEvaluatorConfig(EvaluatorConfig):
-    """Pinned Decision Models scorer and local result comparison settings."""
+    """Decision Models scorer configuration with an optional authoring-time version."""
 
     scorer_id: str = Field(min_length=1)
-    scorer_version_id: str = Field(min_length=1)
+    scorer_version_id: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Optional when authoring controls; a resolved scorer version is required for execution."
+        ),
+    )
     scorer_label: str | None = Field(default=None, min_length=1)
     threshold: JSONValue = 0.5
     operator: DecisionModelsOperator = "gte"

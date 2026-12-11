@@ -2,7 +2,6 @@
 
 from .client import (
     DecisionModelsExecutionContext,
-    DecisionModelsInvokeInputs,
     DecisionModelsInvokeRequest,
     DecisionModelsInvokeResponse,
     GalileoDecisionModelsClient,
@@ -19,7 +18,6 @@ __all__ = [
     "GalileoDecisionModelsClient",
     "DecisionModelsEvaluator",
     "DecisionModelsEvaluatorConfig",
-    "DecisionModelsInvokeInputs",
     "DecisionModelsInvokeRequest",
     "DecisionModelsInvokeResponse",
     "DecisionModelsOperator",

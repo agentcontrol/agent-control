@@ -26,23 +26,28 @@ export GALILEO_LUNA_INVOKE_URL="http://luna-invoke.internal/api/v1/scorers/invok
 
 `GALILEO_API_SECRET` can be used instead of `GALILEO_API_SECRET_KEY` if that is how your deployment exposes the internal Galileo JWT signing secret. `GALILEO_LUNA_INVOKE_URL` can be either the full scorer invoke URL or a service root that serves `/api/v1/scorers/invoke`.
 
-Required scorer setting:
+Required scorer settings for executing this example:
 
 ```bash
 export GALILEO_LUNA_SCORER_ID="your-scorer-uuid"
+export GALILEO_LUNA_SCORER_VERSION_ID="version-uuid"
 ```
 
 Optional scorer settings:
 
 ```bash
 export GALILEO_LUNA_SCORER_LABEL="toxicity"            # display/metadata label only
-export GALILEO_LUNA_SCORER_VERSION_ID="version-uuid"  # deprecated compatibility ID
 export GALILEO_LUNA_THRESHOLD="0.5"
 export GALILEO_LUNA_PAYLOAD_FIELD="output"
 ```
 
-`GALILEO_LUNA_SCORER_VERSION_ID` is a deprecated optional compatibility
-identifier. Orbit currently invokes the scorer's current default version.
+Controls may be authored with an omitted or null `scorer_version_id`, but
+callers must resolve it before execution. This example requires an explicit
+version because it executes the scorer.
+
+Luna always sends a structured Galileo record with `scorer_version_id` and
+authenticated execution context from the runtime extensions. Configure the
+Agent Control server with Galileo authentication so these extensions are available.
 
 `GALILEO_LUNA_PAYLOAD_FIELD` is explicit for scalar selected data. This example selects the agent's drafted reply with `selector.path="output"`, so it sends that scalar as the scorer `output` field. If a selector returns structured data with `input` and/or `output` keys, those keys are sent directly and override `GALILEO_LUNA_PAYLOAD_FIELD`.
 

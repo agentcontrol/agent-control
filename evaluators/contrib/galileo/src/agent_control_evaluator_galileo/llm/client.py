@@ -271,8 +271,7 @@ def _scorer_invoke_record_from_step(
     """Translate a generic Agent Control step into Orbit's record contract.
 
     Selector-selected values remain the primary scorer input. When a selector
-    supplies one side, that value is written to both the legacy and structured
-    representations so Orbit's conflict validation cannot observe two meanings.
+    supplies one side, that value is written to the structured record.
     The complete step supplies the unselected side and additional record context.
 
     Unknown Agent Control step types are not supported. ``None`` is returned

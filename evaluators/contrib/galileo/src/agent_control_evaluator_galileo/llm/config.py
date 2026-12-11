@@ -63,8 +63,7 @@ class LlmEvaluatorConfig(EvaluatorConfig):
 
     Attributes:
         scorer_id: Required scorer identifier for LLM scorer invocation.
-        scorer_version_id: Required scorer version identifier. Orbit uses this
-            to route the request to the correct scorer version.
+        scorer_version_id: Optional during authoring; must be resolved before execution.
         scorer_label: Optional display/metadata label.
         threshold: Local threshold used by the evaluator for comparison.
         operator: Local comparison operator. Numeric operators use threshold as a number.
@@ -78,10 +77,11 @@ class LlmEvaluatorConfig(EvaluatorConfig):
         min_length=1,
         description="Required scorer identifier for LLM scorer invocation.",
     )
-    scorer_version_id: str = Field(
+    scorer_version_id: str | None = Field(
+        default=None,
         min_length=1,
         description=(
-            "Required scorer version identifier. Orbit uses this to send the structured record."
+            "Optional when authoring controls; a resolved scorer version is required for execution."
         ),
     )
     scorer_label: str | None = Field(
