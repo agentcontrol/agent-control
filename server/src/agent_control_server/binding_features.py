@@ -14,9 +14,20 @@ def binding_filters_enabled() -> bool:
     return os.getenv(_ROLLOUT_FLAG_ENV) == "enabled"
 
 
-def binding_filter_for_write(request: BindingStepNameFilter) -> BindingStepNameFilter | None:
+def validate_binding_write(
+    request: BindingStepNameFilter, *, enabled: bool | None
+) -> BindingStepNameFilter | None:
+    """Validate the write against the rollout mode and return its supplied filter."""
+    rollout_enabled = binding_filters_enabled()
+    if rollout_enabled and enabled is False:
+        raise BadRequestError(
+            error_code=ErrorCode.VALIDATION_ERROR,
+            detail="Disabling a control binding is not supported.",
+            hint="Detach the binding with POST /api/v1/control-bindings/by-key:delete.",
+        )
+
     step_filter = request.supplied_filter()
-    if step_filter is not None and not binding_filters_enabled():
+    if step_filter is not None and not rollout_enabled:
         raise BadRequestError(
             error_code=ErrorCode.VALIDATION_ERROR,
             detail="Binding step name edits are disabled.",

@@ -576,6 +576,16 @@ class ControlSummary(BaseModel):
         None, description="Action applied when the control matches."
     )
     step_types: list[str] | None = Field(None, description="Step types in scope")
+    step_names: list[str] | None = Field(
+        default=None,
+        description="Exact step names on the control definition.",
+        exclude_if=lambda value: value is None,
+    )
+    step_name_regex: str | None = Field(
+        default=None,
+        description="Step name regex on the control definition.",
+        exclude_if=lambda value: value is None,
+    )
     stages: list[str] | None = Field(None, description="Evaluation stages in scope")
     tags: list[str] = Field(default_factory=list, description="Control tags")
     template_backed: bool = Field(

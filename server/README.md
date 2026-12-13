@@ -92,15 +92,50 @@ binding permission.
 | Set `step_names` to a list of names | Match the listed names exactly |
 | Set `step_name_regex` | Match the validated RE2 pattern |
 
-A filter update replaces the previous mode. A toggle-only PATCH leaves it
-intact. Binding reads return each populated field, including an empty list.
+A filter update replaces the previous mode. Binding reads return each
+populated field, including an empty list.
 The control's stages and step types still apply.
+
+With the flag on, full definition updates must preserve the existing
+`scope.step_names` and `scope.step_name_regex` values. Adding, removing, or
+changing either value on an existing definition returns `400 VALIDATION_ERROR`.
+This also applies to changes produced by rendering updated template inputs.
+Use the stream binding to change the filter for a stream.
+
+#### Attach, edit, and detach from Agent Stream → Controls
+
+Use the Control Store catalog for available controls and the target-scoped
+binding list for this stream's attachments. Join the results by `control_id`
+and keep existing attached controls visible, including legacy clones.
+The catalog returns definition-level `step_names` and `step_name_regex` when
+present. Display the binding's filter first, including an empty list for any
+step. Use the definition's filter only when both binding fields are absent.
+An existing disabled binding appears off. When attaching it again, prefill
+the filter picker from the control definition. For controls without a
+binding, let users choose any step, exact names, or a regex.
+
+1. On attach confirmation, send `PUT /api/v1/control-bindings/by-key` with the
+   target pair, existing `control_id`, and chosen filter in the same request.
+   This saves the active binding and filter together without cloning the
+   control. A previously disabled binding stays inactive until confirmation,
+   at which point the request reuses the row and saves the chosen filter.
+2. To edit a filter on an attached control, send
+   `PATCH /api/v1/control-bindings/by-key` with the same key and the new filter.
+   Omit `enabled` to preserve the current state.
+3. On detach confirmation, send `POST /api/v1/control-bindings/by-key:delete`
+   with the same key. This removes that stream's binding and its filter.
+
+With the flag on, writes that explicitly set a binding to `enabled: false`
+return `400 VALIDATION_ERROR`. Existing disabled rows stay inactive until
+explicitly attached or detached. With the flag off, writes to `enabled` retain
+their legacy behavior.
 
 When the flag is on, evaluation, agent initialization, and SDK refresh with a
 target pair use only enabled bindings on that target. Without a target pair,
 agent and policy associations are used. When the flag is off, targeted requests
-use the legacy union of agent, policy, and target associations. Saved filters
-still apply to resolved controls with a binding on the requested target.
+use the legacy union of agent, policy, and target associations and honor only the
+control definition's step name filter. Binding filters stay saved and take effect
+again when the flag is re-enabled.
 
 Apply the Agent Control migration before deploying the new readers. It adds
 nullable columns and preserves existing binding IDs and uniqueness. A schema

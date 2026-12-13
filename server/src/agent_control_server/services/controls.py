@@ -30,7 +30,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 
-from ..errors import APIValidationError, NotFoundError
+from ..binding_features import binding_filters_enabled
+from ..errors import APIValidationError, BadRequestError, NotFoundError
 from ..models import (
     Control,
     ControlBinding,
@@ -161,6 +162,20 @@ class ControlService:
     @staticmethod
     def replace_control_data(control: Control, *, data: dict[str, Any]) -> None:
         """Replace the stored JSON payload for a control."""
+        if binding_filters_enabled():
+            stored_scope = control.data.get("scope")
+            new_scope = data.get("scope")
+            stored_scope = stored_scope if isinstance(stored_scope, dict) else {}
+            new_scope = new_scope if isinstance(new_scope, dict) else {}
+            if any(
+                stored_scope.get(field) != new_scope.get(field)
+                for field in ("step_names", "step_name_regex")
+            ):
+                raise BadRequestError(
+                    error_code=ErrorCode.VALIDATION_ERROR,
+                    detail="The step-name filter on an existing control definition is read-only.",
+                    hint="Preserve the definition's filter and edit the stream binding's filter.",
+                )
         control.data = data
 
     @staticmethod
@@ -420,8 +435,9 @@ class ControlService:
           attached to that target through enabled bindings in the same
           namespace
 
-        With bindings_only and a target pair, only enabled target bindings contribute.
-        Saved filters are applied in either mode.
+        With bindings_only and a target pair, only enabled target bindings contribute
+        and their saved filters override the definition. Legacy resolution uses the
+        definition's scope.
 
         ``namespace_key`` scopes every joined table; bindings, agent
         attachments, policies, and the controls themselves must all live in
@@ -1023,7 +1039,7 @@ class ControlService:
                 or_(associated, ControlBinding.enabled.is_(True)) if has_target else associated
             )
 
-        if not has_target:
+        if not (has_target and bindings_only):
             result = await self._db.execute(stmt)
             return [(control, control.data) for control in result.scalars()]
 

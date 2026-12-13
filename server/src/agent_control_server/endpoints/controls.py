@@ -44,7 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth_framework import Operation, Principal, get_authorizer, require_operation
 from ..auth_framework.target_context import complete_target_context
-from ..binding_features import binding_filter_for_write
+from ..binding_features import validate_binding_write
 from ..db import get_async_db
 from ..errors import (
     APIError,
@@ -789,7 +789,9 @@ async def clone_and_bind_control(
         ),
     )
 
-    step_filter = binding_filter_for_write(request.target_binding)
+    step_filter = validate_binding_write(
+        request.target_binding, enabled=request.target_binding.enabled
+    )
     namespace_key = principal.namespace_key
     control_service = ControlService(db)
     bindings_service = ControlBindingsService(db)
@@ -1307,6 +1309,8 @@ async def list_controls(
                 execution=data.get("execution"),
                 action=data.get("action"),
                 step_types=scope.get("step_types"),
+                step_names=scope.get("step_names"),
+                step_name_regex=scope.get("step_name_regex"),
                 stages=scope.get("stages"),
                 tags=data.get("tags", []),
                 template_backed="template" in data,

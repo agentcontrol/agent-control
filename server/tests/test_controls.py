@@ -2,6 +2,7 @@ import uuid
 from copy import deepcopy
 from typing import Any
 
+import pytest
 from agent_control_server.models import Control
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
@@ -232,6 +233,97 @@ def test_set_control_data_round_trip_preserves_scope_step_names(client: TestClie
     # Then: step_names are preserved across the round-trip
     data = get_resp.json()["data"]
     assert data["scope"]["step_names"] == ["step-a", "step-b"]
+
+
+@pytest.mark.parametrize(
+    ("existing_filter", "new_filter"),
+    [
+        ({}, {"step_names": ["book"]}),
+        ({"step_names": ["book"]}, {}),
+        ({"step_names": ["book"]}, {"step_names": ["cancel"]}),
+        ({"step_name_regex": "^book"}, {"step_name_regex": "^cancel"}),
+        ({"step_names": ["book"]}, {"step_name_regex": "^book"}),
+    ],
+)
+def test_set_control_data_preserves_definition_filter_during_binding_rollout(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    existing_filter: dict[str, object],
+    new_filter: dict[str, object],
+) -> None:
+    flag = "GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES"
+    monkeypatch.setenv(flag, "enabled")
+    payload = deepcopy(VALID_CONTROL_DATA)
+    original_scope = {**payload["scope"], **existing_filter}
+    control_id = create_control(client, {**payload, "scope": original_scope})
+    url = f"/api/v1/controls/{control_id}/data"
+    updated_payload = {
+        **payload,
+        "description": "Edited",
+        "scope": {**payload["scope"], **new_filter},
+    }
+
+    response = client.put(url, json={"data": updated_payload})
+    assert response.status_code == 400, response.text
+    assert "is read-only" in response.json()["detail"]
+    response = client.get(url)
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["description"] == payload["description"]
+    assert response.json()["data"]["scope"] == original_scope
+
+    response = client.put(url, json={"data": {**updated_payload, "scope": original_scope}})
+    assert response.status_code == 200, response.text
+    response = client.get(url)
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["description"] == "Edited"
+    assert response.json()["data"]["scope"] == original_scope
+
+    monkeypatch.setenv(flag, "disabled")
+    response = client.put(url, json={"data": updated_payload})
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize(
+    "definition_filter",
+    [{"step_names": ["legacy"]}, {"step_name_regex": "^legacy"}, {}],
+)
+def test_list_controls_returns_definition_filter_separate_from_binding_filter(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, definition_filter: dict[str, object]
+) -> None:
+    monkeypatch.setenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES", "enabled")
+    data = deepcopy(VALID_CONTROL_DATA)
+    data["scope"] = {**data["scope"], **definition_filter}
+    name = f"filter-summary-{uuid.uuid4()}"
+    response = client.put("/api/v1/controls", json={"name": name, "data": data})
+    assert response.status_code == 200, response.text
+    control_id = response.json()["control_id"]
+    response = client.put(
+        "/api/v1/control-bindings/by-key",
+        json={
+            "control_id": control_id,
+            "target_type": "log_stream",
+            "target_id": "ls-prod",
+            "step_names": [],
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    response = client.get(
+        "/api/v1/controls",
+        params={
+            "name": name,
+            "include_attachments": True,
+            "attachment_target_type": "log_stream",
+            "attachment_target_id": "ls-prod",
+        },
+    )
+    assert response.status_code == 200, response.text
+    summary = response.json()["controls"][0]
+    assert summary["id"] == control_id
+    assert {k: summary[k] for k in ("step_names", "step_name_regex") if k in summary} == (
+        definition_filter
+    )
+    assert summary["attachments"]["targets"][0]["step_names"] == []
 
 
 def test_set_control_data_not_found(client: TestClient) -> None:

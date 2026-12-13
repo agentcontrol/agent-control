@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth_framework import Operation, Principal, get_authorizer, require_operation
 from ..auth_framework.core import IdentityResolver
 from ..auth_framework.target_context import complete_target_context
-from ..binding_features import binding_filter_for_write
+from ..binding_features import validate_binding_write
 from ..db import AsyncSessionLocal, get_async_db
 from ..errors import APIValidationError, BadRequestError, ForbiddenError, NotFoundError
 from ..models import ControlBinding
@@ -163,7 +163,7 @@ async def create_control_binding(
         target_id=request.target_id,
         control_id=request.control_id,
         enabled=request.enabled,
-        step_filter=binding_filter_for_write(request),
+        step_filter=validate_binding_write(request, enabled=request.enabled),
     )
     await db.commit()
     await db.refresh(binding)
@@ -292,7 +292,7 @@ async def patch_control_binding_by_key(
         target_id=request.target_id,
         control_id=request.control_id,
         enabled=request.enabled,
-        step_filter=binding_filter_for_write(request),
+        step_filter=validate_binding_write(request, enabled=request.enabled),
     )
     await db.commit()
     return PatchControlBindingResponse(success=True, enabled=binding.enabled)
@@ -321,7 +321,7 @@ async def patch_control_binding(
         namespace_key=principal.namespace_key,
         binding_id=binding_id,
         enabled=request.enabled,
-        step_filter=binding_filter_for_write(request),
+        step_filter=validate_binding_write(request, enabled=request.enabled),
     )
     await db.commit()
     return PatchControlBindingResponse(success=True, enabled=binding.enabled)
@@ -377,7 +377,7 @@ async def upsert_control_binding_by_key(
         target_id=request.target_id,
         control_id=request.control_id,
         enabled=request.enabled,
-        step_filter=binding_filter_for_write(request),
+        step_filter=validate_binding_write(request, enabled=request.enabled),
     )
     await db.commit()
     await db.refresh(binding)

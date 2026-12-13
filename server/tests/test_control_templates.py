@@ -6,6 +6,7 @@ import json
 import uuid
 from copy import deepcopy
 
+import pytest
 from agent_control_models import EvaluationRequest, Step
 from fastapi.testclient import TestClient
 from sqlalchemy import text
@@ -568,6 +569,26 @@ def test_template_backed_control_patch_updates_name_and_enabled_together(
         "pattern": "hello",
         "step_name": "templated-step",
     }
+
+
+def test_template_backed_control_cannot_change_rendered_step_names_during_binding_rollout(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES", "enabled")
+    control_id, _ = _create_template_control_with_name(client)
+    url = f"/api/v1/controls/{control_id}/data"
+    payload = _template_payload()
+    payload["template_values"] = {"pattern": "hello", "step_name": "updated-step"}
+
+    response = client.put(url, json={"data": payload})
+    assert response.status_code == 400, response.text
+    response = client.get(url)
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["scope"]["step_names"] == ["templated-step"]
+
+    payload["template_values"] = {"pattern": "updated"}
+    response = client.put(url, json={"data": payload})
+    assert response.status_code == 200, response.text
 
 
 def test_template_backed_control_update_changes_scope_behavior(client: TestClient) -> None:
