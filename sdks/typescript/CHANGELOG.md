@@ -1,3 +1,9 @@
+## [3.6.2](https://github.com/agentcontrol/agent-control/compare/ts-sdk-v3.6.1...ts-sdk-v3.6.2) (2026-12-14)
+
+### Bug Fixes
+
+* **evaluators:**  SAO-21724 remove legacy protect fallback path in runtime ([#315](https://github.com/agentcontrol/agent-control/issues/315)) ([e2f5685](https://github.com/agentcontrol/agent-control/commit/e2f5685746bdac0ffa716cf6b7407e26daab6ff4))
+
 ## [3.6.1](https://github.com/agentcontrol/agent-control/compare/ts-sdk-v3.6.0...ts-sdk-v3.6.1) (2026-12-10)
 
 ### Bug Fixes
