@@ -8,6 +8,7 @@ from pydantic import (
     Field,
     StringConstraints,
     TypeAdapter,
+    field_validator,
     model_validator,
 )
 
@@ -21,6 +22,7 @@ from .controls import (
     TemplateValue,
     UnrenderedTemplateControl,
 )
+from .json_schema import validate_local_schema_references
 from .policy import Control
 
 
@@ -94,9 +96,16 @@ class EvaluatorSchema(BaseModel):
     name: str = Field(..., min_length=1, max_length=255, description="Unique evaluator name")
     config_schema: dict[str, Any] = Field(
         default_factory=dict,
-        description="JSON Schema for evaluator config validation",
+        description="JSON Schema for evaluator config validation; only in-document (#) references",
     )
     description: str | None = Field(None, max_length=1000, description="Optional description")
+
+    @field_validator("config_schema")
+    @classmethod
+    def validate_config_schema_references(cls, value: dict[str, Any]) -> dict[str, Any]:
+        """Reject external references before registering an evaluator schema."""
+        validate_local_schema_references(value)
+        return value
 
 
 class ConflictMode(StrEnum):

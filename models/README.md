@@ -8,6 +8,17 @@ Shared Pydantic models used by the server and SDKs. These models define the API 
 - Consistent validation and serialization across server and SDKs
 - A single source of truth for model changes
 
+## JSON Schema compatibility
+
+Custom evaluator config schemas support ordinary schemas and in-document `#`
+references. External HTTP, HTTPS, file, and relative document references are no
+longer supported and are rejected at registration and validation. Migrate such
+references to in-document definitions. Literal data under `const`, `enum`,
+`default`, and `examples` may still contain `$ref`-looking keys.
+
+Public schema-validation errors are intentionally generic: they do not expose
+schema contents, instance values, or referenced URLs.
+
 ## Usage
 
 ```python

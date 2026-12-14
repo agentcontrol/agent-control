@@ -7,8 +7,25 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT_PATH = (
-    Path(__file__).resolve().parent.parent / "scripts" / "normalize_generated_sdk.py"
+SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "normalize_generated_sdk.py"
+
+EMPTY_HOOK_REGISTRATION = (
+    'import { Hooks } from "./types.js";\n\n'
+    "/*\n"
+    " * This file is only ever generated once on the first generation "
+    "and then is free to be modified.\n"
+    " * Any hooks you wish to add should be registered in the initHooks function. "
+    "Feel free to define them\n"
+    " * in this file or in separate files in the hooks folder.\n"
+    " */\n\n"
+    "// @ts-ignore remove this line when you add your first hook and hooks is used\n"
+    "export function initHooks(hooks: Hooks) {\n"
+    "  // Add hooks by calling "
+    "hooks.register{ClientInit/BeforeCreateRequest/BeforeRequest/AfterSuccess/AfterError}Hook\n"
+    "  // with an instance of a hook that implements that specific Hook interface\n"
+    "  // Hooks are registered per SDK instance, "
+    "and are valid for the lifetime of the SDK instance\n"
+    "}\n"
 )
 
 
@@ -232,10 +249,7 @@ def test_normalizer_rewrites_sdk_metadata_to_stable_version(tmp_path: Path) -> N
 
     normalized = (generated_dir / "lib" / "config.ts").read_text(encoding="utf-8")
     assert 'openapiDocVersion: "0.0.0"' in normalized
-    assert (
-        'userAgent: "speakeasy-sdk/typescript 0.1.0 2.827.0 0.0.0 agent-control"'
-        in normalized
-    )
+    assert 'userAgent: "speakeasy-sdk/typescript 0.1.0 2.827.0 0.0.0 agent-control"' in normalized
 
 
 def test_normalizer_removes_unstable_template_control_input_type_comment(
@@ -299,3 +313,52 @@ def test_normalizer_stabilizes_regex_type_comment(
             check=True,
         )
         assert model_file.read_text(encoding="utf-8") == expected
+
+
+@pytest.mark.parametrize("custom_registration", [False, True])
+def test_normalizer_discards_only_empty_hook_scaffolding(
+    tmp_path: Path, custom_registration: bool
+) -> None:
+    # Given: optional generated no-op hooks or a registration containing custom code
+    generated_dir = tmp_path / "generated"
+    hooks_dir = generated_dir / "hooks"
+    hooks_dir.mkdir(parents=True)
+    registration_file = hooks_dir / "registration.ts"
+    hooks_file = hooks_dir / "hooks.ts"
+    registration = EMPTY_HOOK_REGISTRATION
+    if custom_registration:
+        registration = registration.replace("\n}", "\n  hooks.registerSDKInitHook(customHook);\n}")
+    registration_file.write_text(registration, encoding="utf-8")
+    original_hooks = (
+        'import { initHooks } from "./registration.js";\n\n'
+        "export class SDKHooks {\n"
+        "  constructor() {\n"
+        "    initHooks(this);\n"
+        "  }\n"
+        "}\n"
+    )
+    hooks_file.write_text(original_hooks, encoding="utf-8")
+
+    # When: normalizing repeatedly through the generator's CLI entrypoint
+    for _ in range(2):
+        subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT_PATH),
+                "--schema",
+                str(tmp_path / "openapi.json"),
+                "--generated-dir",
+                str(generated_dir),
+            ],
+            check=True,
+        )
+
+    # Then: optional boilerplate converges to the committed shape; custom hooks survive
+    if custom_registration:
+        assert registration_file.read_text(encoding="utf-8") == registration
+        assert hooks_file.read_text(encoding="utf-8") == original_hooks
+    else:
+        assert not registration_file.exists()
+        assert hooks_file.read_text(encoding="utf-8") == (
+            "export class SDKHooks {\n  constructor() {\n  }\n}\n"
+        )

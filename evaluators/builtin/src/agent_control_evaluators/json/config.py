@@ -3,6 +3,8 @@
 from typing import Any, Literal
 
 import re2
+from agent_control_models.json_schema import validate_local_schema_references
+from jsonschema import Draft7Validator, SchemaError
 from pydantic import Field, field_validator, model_validator
 
 from agent_control_evaluators._base import EvaluatorConfig
@@ -22,7 +24,8 @@ class JSONEvaluatorConfig(EvaluatorConfig):
 
     # Validation Options (all optional, can be combined)
     json_schema: dict[str, Any] | None = Field(
-        default=None, description="JSON Schema specification (Draft 7 or later)"
+        default=None,
+        description="JSON Schema specification with in-document (#) references only",
     )
 
     required_fields: list[str] | None = Field(
@@ -93,9 +96,11 @@ class JSONEvaluatorConfig(EvaluatorConfig):
         """Ensure the JSON schema itself is valid."""
         if v is None:
             return v
-        from jsonschema import Draft7Validator
-
-        Draft7Validator.check_schema(v)
+        validate_local_schema_references(v)
+        try:
+            Draft7Validator.check_schema(v)
+        except SchemaError:
+            raise ValueError("Invalid JSON Schema") from None
         return v
 
     @field_validator("field_types")

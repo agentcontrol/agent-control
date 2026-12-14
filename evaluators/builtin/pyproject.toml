@@ -1,6 +1,6 @@
 [project]
 name = "agent-control-evaluators"
-version = "8.17.0"
+version = "8.17.1"
 description = "Builtin evaluators for agent-control"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -10,7 +10,8 @@ dependencies = [
     "agent-control-models>=8.6.0",
     "pydantic>=2.12.4",
     "google-re2>=1.1",
-    "jsonschema>=4.0.0",
+    "jsonschema>=4.25.1",
+    "referencing>=0.37.0",
     "sqlglot[c]>=30.11.0,<30.12.0",
 ]
 

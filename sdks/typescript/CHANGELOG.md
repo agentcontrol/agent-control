@@ -1,3 +1,10 @@
+## [3.6.1](https://github.com/agentcontrol/agent-control/compare/ts-sdk-v3.6.0...ts-sdk-v3.6.1) (2026-12-10)
+
+### Bug Fixes
+
+* **evaluators:** sao 21954 block external json schema references ([#313](https://github.com/agentcontrol/agent-control/issues/313)) ([86e62bc](https://github.com/agentcontrol/agent-control/commit/86e62bcb074d0acc2a33c485cfb8267c02110913))
+* **server:** Validate control-binding targets and runtime token exchange locally [SAO-21395][SAO-21452] ([#308](https://github.com/agentcontrol/agent-control/issues/308)) ([5da8ef1](https://github.com/agentcontrol/agent-control/commit/5da8ef114a8d46037fad038d0fd1d02a8985ec2a))
+
 ## [3.6.0](https://github.com/agentcontrol/agent-control/compare/ts-sdk-v3.5.0...ts-sdk-v3.6.0) (2026-11-20)
 
 ### Features
