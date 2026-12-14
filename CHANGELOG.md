@@ -2,6 +2,23 @@
 
 <!-- version list -->
 
+## v8.17.2 (2026-12-14)
+
+### Bug Fixes
+
+- **evaluators**: SAO-21724 remove legacy protect fallback path in runtime
+  ([#315](https://github.com/agentcontrol/agent-control/pull/315),
+  [`e2f5685`](https://github.com/agentcontrol/agent-control/commit/e2f5685746bdac0ffa716cf6b7407e26daab6ff4))
+
+### Chores
+
+- **release**: Ts sdk v3.6.1 [skip ci]
+  ([`ddb5c65`](https://github.com/agentcontrol/agent-control/commit/ddb5c65538088e31435756b04cd789a87d121923))
+
+- **release**: Ts sdk v3.6.2 [skip ci]
+  ([`b5f9533`](https://github.com/agentcontrol/agent-control/commit/b5f953303d85b63c91b872386cf9c0c918e9385e))
+
+
 ## v8.17.1 (2026-12-10)
 
 ### Bug Fixes
