@@ -12,6 +12,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from agent_control_evaluator_galileo.luna.client import GalileoExecutionContext
+from agent_control_models import Step
 
 LUNA_ENV = {
     "GALILEO_API_SECRET_KEY": "test-secret",
@@ -161,7 +163,14 @@ def luna_evaluator(monkeypatch):
         monkeypatch.setenv(key, value)
     from agent_control_evaluator_galileo.luna import LunaEvaluator
 
-    return LunaEvaluator.from_dict({"scorer_id": "scorer-123", "threshold": 0.5, "operator": "gte"})
+    return LunaEvaluator.from_dict(
+        {
+            "scorer_version_id": "version-123",
+            "scorer_id": "scorer-123",
+            "threshold": 0.5,
+            "operator": "gte",
+        }
+    )
 
 
 class TestScoreMatchesOperators:
@@ -173,7 +182,12 @@ class TestScoreMatchesOperators:
         from agent_control_evaluator_galileo.luna import LunaEvaluator
 
         return LunaEvaluator.from_dict(
-            {"scorer_id": "scorer-123", "threshold": threshold, "operator": operator}
+            {
+                "scorer_version_id": "version-123",
+                "scorer_id": "scorer-123",
+                "threshold": threshold,
+                "operator": operator,
+            }
         )
 
     def test_any_truthy_score_matches(self, monkeypatch):
@@ -226,7 +240,9 @@ class TestPreparePayload:
             monkeypatch.setenv(key, value)
         from agent_control_evaluator_galileo.luna import LunaEvaluator
 
-        evaluator = LunaEvaluator.from_dict({"scorer_id": "scorer-123", "threshold": 0.5})
+        evaluator = LunaEvaluator.from_dict(
+            {"scorer_version_id": "version-123", "scorer_id": "scorer-123", "threshold": 0.5}
+        )
 
         input_text, output_text = evaluator._prepare_payload("hello")
 
@@ -239,7 +255,12 @@ class TestPreparePayload:
         from agent_control_evaluator_galileo.luna import LunaEvaluator
 
         evaluator = LunaEvaluator.from_dict(
-            {"scorer_id": "scorer-123", "threshold": 0.5, "payload_field": "output"}
+            {
+                "scorer_version_id": "version-123",
+                "scorer_id": "scorer-123",
+                "threshold": 0.5,
+                "payload_field": "output",
+            }
         )
 
         input_text, output_text = evaluator._prepare_payload("hello")
@@ -253,7 +274,12 @@ class TestPreparePayload:
         from agent_control_evaluator_galileo.luna import LunaEvaluator
 
         evaluator = LunaEvaluator.from_dict(
-            {"scorer_id": "scorer-123", "threshold": 0.5, "payload_field": "output"}
+            {
+                "scorer_version_id": "version-123",
+                "scorer_id": "scorer-123",
+                "threshold": 0.5,
+                "payload_field": "output",
+            }
         )
 
         input_text, output_text = evaluator._prepare_payload(
@@ -271,7 +297,9 @@ async def test_evaluator_aclose_closes_underlying_client(monkeypatch):
         monkeypatch.setenv(key, value)
     from agent_control_evaluator_galileo.luna import LunaEvaluator
 
-    evaluator = LunaEvaluator.from_dict({"scorer_id": "scorer-123", "threshold": 0.5})
+    evaluator = LunaEvaluator.from_dict(
+        {"scorer_version_id": "version-123", "scorer_id": "scorer-123", "threshold": 0.5}
+    )
 
     fake = MagicMock()
     fake.close = AsyncMock()
@@ -292,7 +320,12 @@ async def test_evaluator_handles_non_success_status(monkeypatch):
     from agent_control_evaluator_galileo.luna.client import GalileoLunaClient
 
     evaluator = LunaEvaluator.from_dict(
-        {"scorer_id": "scorer-123", "threshold": 0.5, "operator": "gte"}
+        {
+            "scorer_version_id": "version-123",
+            "scorer_id": "scorer-123",
+            "threshold": 0.5,
+            "operator": "gte",
+        }
     )
 
     with patch.object(GalileoLunaClient, "invoke", new_callable=AsyncMock) as mock_invoke:
@@ -410,13 +443,12 @@ class TestScorerInvokeRequestValidation:
 
     def test_missing_scorer_id_raises(self):
         from agent_control_evaluator_galileo.luna.client import (
-            ScorerInvokeInputs,
             ScorerInvokeRequest,
         )
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError, match="scorer_id"):
-            ScorerInvokeRequest(inputs=ScorerInvokeInputs(query="hello"))
+            ScorerInvokeRequest()
 
 
 def test_client_raises_when_no_api_secret(monkeypatch):
@@ -560,7 +592,13 @@ async def test_invoke_raises_when_response_is_not_a_json_object(monkeypatch):
 
     try:
         with pytest.raises(RuntimeError, match="not a JSON object"):
-            await client.invoke(scorer_id="scorer-123", input="hello")
+            await client.invoke(
+                scorer_id="scorer-123",
+                scorer_version_id="version-123",
+                input="hello",
+                step=Step(type="llm", name="answer", input="hello"),
+                execution_context=GalileoExecutionContext(organization_id="org-1"),
+            )
     finally:
         await client.close()
 
@@ -590,7 +628,13 @@ async def test_invoke_propagates_http_status_error(monkeypatch):
 
     try:
         with pytest.raises(httpx.HTTPStatusError):
-            await client.invoke(scorer_id="scorer-123", input="hello")
+            await client.invoke(
+                scorer_id="scorer-123",
+                scorer_version_id="version-123",
+                input="hello",
+                step=Step(type="llm", name="answer", input="hello"),
+                execution_context=GalileoExecutionContext(organization_id="org-1"),
+            )
     finally:
         await client.close()
 
@@ -611,7 +655,13 @@ async def test_invoke_propagates_request_error(monkeypatch):
 
     try:
         with pytest.raises(httpx.RequestError):
-            await client.invoke(scorer_id="scorer-123", input="hello")
+            await client.invoke(
+                scorer_id="scorer-123",
+                scorer_version_id="version-123",
+                input="hello",
+                step=Step(type="llm", name="answer", input="hello"),
+                execution_context=GalileoExecutionContext(organization_id="org-1"),
+            )
     finally:
         await client.close()
 
@@ -649,6 +699,9 @@ async def test_invoke_strips_caller_supplied_galileo_api_key_header(monkeypatch)
     try:
         await client.invoke(
             scorer_id="scorer-123",
+            scorer_version_id="version-123",
+            step=Step(type="llm", name="answer", input="hello"),
+            execution_context=GalileoExecutionContext(organization_id="org-1"),
             input="hello",
             headers={"Galileo-API-Key": "should-be-stripped", "X-Custom": "keep-me"},
         )
@@ -678,7 +731,13 @@ async def test_invoke_always_emits_config_field(monkeypatch):
     client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
     try:
-        await client.invoke(scorer_id="scorer-123", input="hello")
+        await client.invoke(
+            scorer_id="scorer-123",
+            scorer_version_id="version-123",
+            input="hello",
+            step=Step(type="llm", name="answer", input="hello"),
+            execution_context=GalileoExecutionContext(organization_id="org-1"),
+        )
     finally:
         await client.close()
 

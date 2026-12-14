@@ -16,10 +16,10 @@ from urllib.parse import urlsplit
 
 import httpx
 from agent_control_models import JSONObject, JSONValue, Step
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from ..records import UnsupportedStepTypeError, record_from_step
-from .config import ScorerInvokeConfig, scorer_invoke_runtime_enabled
+from .config import ScorerInvokeConfig
 
 logger = logging.getLogger(__name__)
 
@@ -205,15 +205,6 @@ def _effective_scorer_timeout(
     return config.model_copy(update={"request_timeout_seconds": server_timeout})
 
 
-class ScorerInvokeInputs(BaseModel):
-    """Input values sent to the Luna scorer invoke endpoint."""
-
-    query: JSONValue = ""
-    response: JSONValue = ""
-    ground_truth: JSONValue = None
-    tools: list[JSONObject] | None = None
-
-
 class ScorerInvokeRecord(BaseModel):
     """Caller-controlled subset of Orbit's partial runtime-record contract.
 
@@ -242,37 +233,19 @@ class GalileoExecutionContext(BaseModel):
 
 
 class ScorerInvokeRequest(BaseModel):
-    """Request payload for Luna scorer invocation.
-
-    Attributes:
-        scorer_id: Required scorer identifier.
-        scorer_version_id: Deprecated optional compatibility identifier. Orbit
-            currently invokes the scorer's current default version.
-        scorer_label: Optional display/metadata label.
-        inputs: Selected scorer input values.
-        record: Optional Orbit-compatible structured runtime record.
-        config: Scorer-specific configuration, always emitted.
-    """
+    """Structured scorer request with a pinned version and authenticated identity."""
 
     scorer_id: str = Field(min_length=1)
-    scorer_version_id: str | None = Field(default=None, min_length=1)
+    scorer_version_id: str = Field(min_length=1)
     scorer_label: str | None = Field(default=None, min_length=1)
-    inputs: ScorerInvokeInputs
-    record: ScorerInvokeRecord | None = None
-    execution_context: GalileoExecutionContext | None = None
+    record: ScorerInvokeRecord
+    execution_context: GalileoExecutionContext
     config: ScorerInvokeConfig = Field(default_factory=ScorerInvokeConfig)
 
-    @model_validator(mode="after")
-    def ensure_required_values(self) -> ScorerInvokeRequest:
-        if not (_has_value(self.inputs.query) or _has_value(self.inputs.response)):
-            raise ValueError("Either inputs.query or inputs.response must be set.")
-        return self
-
     def to_dict(self) -> JSONObject:
-        """Convert to the Luna scorer invoke request shape."""
+        """Serialize the record while retaining null optional identity claims."""
         request = self.model_dump(mode="json", exclude_none=True)
-        if self.execution_context is not None:
-            request["execution_context"] = self.execution_context.model_dump(mode="json")
+        request["execution_context"] = self.execution_context.model_dump(mode="json")
         return request
 
 
@@ -284,24 +257,10 @@ def _scorer_invoke_record_from_step(
     selected_data: Any = _MISSING_SELECTED_DATA,
     payload_field: str = "input",
 ) -> ScorerInvokeRecord | None:
-    """Translate a generic Agent Control step into Orbit's record contract.
+    """Build a Galileo Core record with selector values and complete step context.
 
-    Selector-selected values remain the primary scorer input. When a selector
-    supplies one side, that value is written to both the legacy and structured
-    representations so Orbit's conflict validation cannot observe two meanings.
-    The complete step supplies the unselected side and additional record context.
-
-    Unknown Agent Control step types intentionally fall back to the legacy
-    ``inputs`` contract. This keeps the open-source Step model extensible without
-    sending an invalid discriminator to Orbit.
-
-    Args:
-        step: Complete Agent Control step, when contextual evaluation is used.
-        selected_input: Selector-selected value sent as ``inputs.query``.
-        selected_output: Selector-selected value sent as ``inputs.response``.
-
-    Returns:
-        An Orbit-compatible record, or ``None`` for absent/unsupported steps.
+    Return None for absent or unsupported steps so invocation can reject them
+    explicitly before issuing an HTTP request.
     """
     if step is None:
         return None
@@ -367,8 +326,6 @@ class GalileoLunaClient:
     Environment Variables:
         GALILEO_API_SECRET_KEY or GALILEO_API_SECRET: JWT signing secret for internal auth.
         GALILEO_LUNA_INVOKE_URL: Luna scorer invoke URL or service root (required).
-        GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME: Set to ``enabled`` to send
-            structured runtime data.
         GALILEO_LUNA_INVOKE_CA_FILE: CA bundle used to verify Luna invoke TLS.
         AGENT_CONTROL_AUTH_UPSTREAM_CA_FILE: Shared internal CA fallback.
         GALILEO_LUNA_KEEPALIVE_EXPIRY_SECONDS: HTTP pooled connection expiry.
@@ -416,7 +373,6 @@ class GalileoLunaClient:
             )
 
         self.api_secret = resolved_api_secret
-        self.runtime_enabled = scorer_invoke_runtime_enabled()
         self.luna_invoke_url = _normalize_luna_invoke_url(resolved_luna_invoke_url)
         self.luna_invoke_ca_file = (
             luna_invoke_ca_file
@@ -500,7 +456,7 @@ class GalileoLunaClient:
         self,
         *,
         scorer_id: str,
-        scorer_version_id: str | None = None,
+        scorer_version_id: str,
         scorer_label: str | None = None,
         input: JSONValue = None,
         output: JSONValue = None,
@@ -516,16 +472,15 @@ class GalileoLunaClient:
 
         Args:
             scorer_id: Required scorer identifier.
-            scorer_version_id: Deprecated optional compatibility identifier. Orbit
-                currently invokes the scorer's current default version.
+            scorer_version_id: Required non-empty scorer version identifier.
             scorer_label: Optional display/metadata label.
             input: Optional user/system prompt text.
             output: Optional model response text.
-            step: Optional complete runtime step used for structured dual-write.
+            step: Required runtime step; invocation is rejected without it.
             selected_data: Raw selector-selected value used to construct the record,
-                preserving its structure independently from serialized legacy inputs.
+                preserving its structure for the scorer.
             selected_data_payload_field: Record input/output side for scalar selector values.
-            execution_context: Optional authenticated Galileo scorer context.
+            execution_context: Required authenticated Galileo scorer context.
             config: Optional Orbit-supported scorer invocation configuration.
             timeout: Request timeout in seconds.
             headers: Additional request headers.
@@ -534,12 +489,19 @@ class GalileoLunaClient:
             Parsed scorer invocation response.
 
         Raises:
-            ValueError: If neither input nor output is provided, config contains
+            ValueError: If step or execution context are absent, the scorer version is empty, the
+                step type is unsupported, neither input nor output is provided, config contains
                 a field Orbit does not support, or the timeout ordering is invalid.
             RuntimeError: If the API response is not a JSON object.
             httpx.HTTPStatusError: If the Luna invoke endpoint returns an error status code.
             httpx.RequestError: If the request fails before a response is received.
         """
+        if step is None:
+            raise ValueError("Luna scorer invocation requires a runtime step.")
+        if not scorer_version_id:
+            raise ValueError("Luna scorer invocation requires a scorer_version_id.")
+        if execution_context is None:
+            raise ValueError("Luna scorer invocation requires an authenticated execution context.")
         if not (_has_value(input) or _has_value(output)):
             raise ValueError("At least one of input or output must be provided.")
 
@@ -554,29 +516,25 @@ class GalileoLunaClient:
             invoke_config,
             http_timeout_seconds=timeout,
         )
-        record = (
-            _scorer_invoke_record_from_step(
-                step,
-                selected_input=input,
-                selected_output=output,
-                selected_data=selected_data,
-                payload_field=selected_data_payload_field,
-            )
-            if self.runtime_enabled and step is not None and scorer_version_id is not None
-            else None
+        record = _scorer_invoke_record_from_step(
+            step,
+            selected_input=input,
+            selected_output=output,
+            selected_data=selected_data,
+            payload_field=selected_data_payload_field,
         )
+        if record is None:
+            raise ValueError(
+                f"Luna scorer invocation requires a supported step type; "
+                f"step type '{step.type}' is not supported. "
+                f"Supported types: {', '.join(sorted(SUPPORTED_SCORER_INVOKE_RECORD_TYPES))}."
+            )
         request_body = ScorerInvokeRequest(
             scorer_id=scorer_id,
             scorer_version_id=scorer_version_id,
             scorer_label=scorer_label,
-            inputs=ScorerInvokeInputs(
-                query="" if input is None else input,
-                response="" if output is None else output,
-                ground_truth=step.ground_truth if step is not None else None,
-                tools=step.tools if step is not None else None,
-            ),
             record=record,
-            execution_context=execution_context if self.runtime_enabled else None,
+            execution_context=execution_context,
             config=invoke_config,
         ).to_dict()
 

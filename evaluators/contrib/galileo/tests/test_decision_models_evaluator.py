@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from hashlib import sha256
 from hmac import compare_digest
@@ -16,10 +17,9 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from agent_control_evaluator_galileo.decision_models import (
-    DecisionModelsExecutionContext,
     DecisionModelsEvaluator,
     DecisionModelsEvaluatorConfig,
-    DecisionModelsInvokeInputs,
+    DecisionModelsExecutionContext,
     DecisionModelsInvokeRequest,
     DecisionModelsInvokeResponse,
     GalileoDecisionModelsClient,
@@ -31,7 +31,6 @@ from agent_control_evaluator_galileo.decision_models.client import _normalize_in
 from agent_control_evaluator_galileo.decision_models.evaluator import _contains
 from agent_control_evaluator_galileo.luna.client import (
     GalileoExecutionContext,
-    ScorerInvokeInputs,
     ScorerInvokeRequest,
 )
 from agent_control_models import Step
@@ -54,7 +53,6 @@ def _decode_jwt_segment(segment: str) -> dict[str, Any]:
 def _evaluator(monkeypatch: pytest.MonkeyPatch, **config: Any) -> DecisionModelsEvaluator:
     monkeypatch.setenv("GALILEO_API_SECRET_KEY", "test-secret")
     monkeypatch.setenv("GALILEO_LUNA_INVOKE_URL", "http://runners:8090")
-    monkeypatch.setenv("GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME", "enabled")
     monkeypatch.setenv("GALILEO_FEATURE_FLAG_DECISION_MODELS_EVALUATOR", "enabled")
     evaluator = DecisionModelsEvaluator(
         DecisionModelsEvaluatorConfig(scorer_id="scorer-a", scorer_version_id="version-a", **config)
@@ -65,30 +63,26 @@ def _evaluator(monkeypatch: pytest.MonkeyPatch, **config: Any) -> DecisionModels
 def test_decision_models_registration_and_required_configuration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Given: the scorer-invoke runtime is available and pinned scorer config is required
+    # Given: the evaluator is available and a scorer identifier is required
     from agent_control_evaluators import get_evaluator, register_evaluator
 
-    monkeypatch.setenv("GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME", "enabled")
     monkeypatch.setenv("GALILEO_FEATURE_FLAG_DECISION_MODELS_EVALUATOR", "enabled")
     register_evaluator(DecisionModelsEvaluator)
     assert get_evaluator("galileo.decision_models") is DecisionModelsEvaluator
     with pytest.raises(ValidationError, match="scorer_id"):
         DecisionModelsEvaluatorConfig(scorer_version_id="version-a")  # type: ignore[call-arg]
-    with pytest.raises(ValidationError, match="scorer_version_id"):
-        DecisionModelsEvaluatorConfig(scorer_id="scorer-a")  # type: ignore[call-arg]
 
 
-def test_decision_models_availability_requires_both_feature_flags(
+def test_decision_models_availability_requires_evaluator_feature_flag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME", "enabled")
     monkeypatch.delenv("GALILEO_FEATURE_FLAG_DECISION_MODELS_EVALUATOR", raising=False)
     assert DecisionModelsEvaluator.is_available() is False
 
     monkeypatch.setenv("GALILEO_FEATURE_FLAG_DECISION_MODELS_EVALUATOR", "enabled")
     assert DecisionModelsEvaluator.is_available() is True
 
-    monkeypatch.setenv("GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME", "disabled")
+    monkeypatch.setenv("GALILEO_FEATURE_FLAG_DECISION_MODELS_EVALUATOR", "disabled")
     assert DecisionModelsEvaluator.is_available() is False
 
 
@@ -197,7 +191,6 @@ def test_invoke_request_requires_execution_context_and_serializes_nested_record(
         scorer_version_id="version-a",
         execution_context=context,
         record=record,
-        inputs=DecisionModelsInvokeInputs(),
         config={"request_timeout_seconds": 8.0},
     )
 
@@ -210,7 +203,6 @@ def test_invoke_request_requires_execution_context_and_serializes_nested_record(
     }
     assert payload["record"] == record
     assert payload["scorer_version_id"] == "version-a"
-    assert payload["inputs"] == {"query": "", "response": ""}
 
 
 @pytest.mark.asyncio
@@ -280,7 +272,7 @@ async def test_child_only_trace_keeps_nested_span_and_execution_identity(
     assert call["execution_context"].user_id == "user-7"
     record = call["step"]
     assert record.children[0].children[0].type == "retriever"
-    assert call["inputs"].query == ""
+
     await evaluator.aclose()
 
 
@@ -325,33 +317,24 @@ async def test_supported_record_types_are_built_from_step_children(
 
 
 @pytest.mark.asyncio
-async def test_runtime_disabled_and_missing_context_return_errors_without_fallback(
+async def test_missing_context_returns_explicit_errors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     evaluator = _evaluator(monkeypatch)
-    monkeypatch.setenv("GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME", "disabled")
     invoke = AsyncMock()
     evaluator._client.invoke = invoke
-
-    result = await evaluator.evaluate_with_extensions(
-        "question", Step(type="llm", name="answer", input="question"), EXTENSIONS
-    )
-
-    assert result.matched is False
-    assert "runtime is disabled" in (result.error or "")
-    assert invoke.await_count == 0
     direct_result = await evaluator.evaluate("question")
-    assert "runtime is disabled" in (direct_result.error or "")
+    assert "requires Step context and authenticated execution" in (direct_result.error or "")
     missing_context = await evaluator.evaluate_with_extensions(
         "question", Step(type="llm", name="answer", input=""), None
     )
     assert missing_context.matched is False
     assert "authenticated execution metadata" in (missing_context.error or "")
-    monkeypatch.setenv("GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME", "enabled")
     step_only_context = await evaluator.evaluate_with_context(
         "question", Step(type="llm", name="answer", input="question")
     )
     assert "Step context alone is not sufficient" in (step_only_context.error or "")
+    assert invoke.await_count == 0
     await evaluator.aclose()
 
 
@@ -440,7 +423,6 @@ async def test_client_serializes_full_record_context_and_uses_timeout(
 ) -> None:
     monkeypatch.setenv("GALILEO_API_SECRET_KEY", "test-secret")
     monkeypatch.setenv("GALILEO_LUNA_INVOKE_URL", "http://runners:8090")
-    monkeypatch.setenv("GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME", "enabled")
     client = GalileoDecisionModelsClient()
     seen: dict[str, Any] = {}
 
@@ -511,10 +493,7 @@ async def test_client_serializes_full_record_context_and_uses_timeout(
         scorer_version_id="version-a",
         scorer_label=None,
         step=step,
-        execution_context=DecisionModelsExecutionContext(
-            organization_id="org-1", user_id="user-7"
-        ),
-        inputs=DecisionModelsInvokeInputs(),
+        execution_context=DecisionModelsExecutionContext(organization_id="org-1", user_id="user-7"),
         timeout=5.0,
     )
     assert response.score == 0.9
@@ -863,33 +842,10 @@ def test_client_requires_api_secret_when_environment_variables_are_missing(
 
 
 @pytest.mark.asyncio
-async def test_client_rejects_invoke_when_runtime_is_disabled(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("GALILEO_API_SECRET_KEY", "test-secret")
-    monkeypatch.setenv("GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME", "disabled")
-    client = GalileoDecisionModelsClient(invoke_url="http://runners:8090")
-
-    with pytest.raises(RuntimeError, match="runtime is disabled"):
-        await client.invoke(
-            scorer_id="scorer-a",
-            scorer_version_id="version-a",
-            scorer_label=None,
-            step=Step(type="llm", name="answer", input="question"),
-            execution_context=DecisionModelsExecutionContext(organization_id="org-1"),
-            inputs=DecisionModelsInvokeInputs(),
-            timeout=5.0,
-        )
-
-    await client.close()
-
-
-@pytest.mark.asyncio
 async def test_client_rejects_non_object_invoke_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("GALILEO_API_SECRET_KEY", "test-secret")
-    monkeypatch.setenv("GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME", "enabled")
     client = GalileoDecisionModelsClient(invoke_url="http://runners:8090")
 
     async def handler(_: httpx.Request) -> httpx.Response:
@@ -905,7 +861,6 @@ async def test_client_rejects_non_object_invoke_response(
             scorer_label=None,
             step=Step(type="llm", name="answer", input="question"),
             execution_context=DecisionModelsExecutionContext(organization_id="org-1"),
-            inputs=DecisionModelsInvokeInputs(),
             timeout=5.0,
         )
 
@@ -920,17 +875,65 @@ def test_luna_and_decision_models_request_shape_parity() -> None:
     luna = ScorerInvokeRequest(
         scorer_id="scorer-a",
         scorer_version_id="version-a",
-        inputs=ScorerInvokeInputs(query="q", response="a"),
         record={"type": "llm", "input": "q", "output": "a"},
         execution_context=luna_context,
     ).to_dict()
     decision_models = DecisionModelsInvokeRequest(
         scorer_id="scorer-a",
         scorer_version_id="version-a",
-        inputs=DecisionModelsInvokeInputs(query="q", response="a"),
         record={"type": "llm", "input": "q", "output": "a"},
         execution_context=decision_models_context,
     ).to_dict()
+    assert "inputs" not in luna
+    assert "inputs" not in decision_models
     assert set(luna) == set(decision_models)
-    assert set(luna["inputs"]) == set(decision_models["inputs"])
     assert luna["execution_context"] == decision_models["execution_context"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag_value", [None, "disabled", "enabled"])
+async def test_decision_models_evaluates_without_reading_runtime_flag(
+    monkeypatch: pytest.MonkeyPatch, flag_value: str | None
+) -> None:
+    # Given: an available evaluator whose retired runtime flag must never be read
+    if flag_value is None:
+        monkeypatch.delenv("GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME", raising=False)
+    else:
+        monkeypatch.setenv("GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME", flag_value)
+    getenv = os.getenv
+
+    def checked_getenv(key: str, default: str | None = None) -> str | None:
+        assert key != "GALILEO_FEATURE_FLAG_SCORER_INVOKE_RUNTIME"
+        return getenv(key, default)
+
+    monkeypatch.setattr(os, "getenv", checked_getenv)
+    evaluator = _evaluator(monkeypatch)
+    assert evaluator.is_available() is True
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"score": 0.9, "status": "success"})
+
+    await evaluator._client._client.aclose()
+    evaluator._client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    step = Step(type="llm", name="answer", input="original", output="a")
+    # When: evaluating selected data with authenticated runtime extensions
+    try:
+        result = await evaluator.evaluate_with_extensions("selected", step, EXTENSIONS)
+    finally:
+        await evaluator.aclose()
+
+    # Then: the scorer receives the serialized record, version, context, and timeout
+    assert result.error is None
+    assert result.matched is True
+    assert len(seen) == 1
+    payload = json.loads(seen[0].content)
+    assert "inputs" not in payload
+    assert payload["scorer_version_id"] == "version-a"
+    assert payload["record"]["input"] == [{"role": "user", "content": "selected"}]
+    assert payload["record"]["output"] == {"role": "assistant", "content": "a"}
+    assert payload["execution_context"]["organization_id"] == "org-1"
+    assert payload["execution_context"]["user_id"] == "user-7"
+    assert payload["config"] == {"request_timeout_seconds": 8.0}
+    assert seen[0].headers["Authorization"].startswith("Bearer ")
