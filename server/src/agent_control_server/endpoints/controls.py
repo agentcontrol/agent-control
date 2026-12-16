@@ -1,5 +1,4 @@
 import datetime as dt
-import os
 import uuid
 from copy import deepcopy
 from typing import Any
@@ -118,7 +117,7 @@ def _ensure_same_namespace_authorization(
 
 
 def _project_authoring_enabled() -> bool:
-    return os.getenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES") == "enabled"
+    return project_controls_enabled()
 
 
 async def _authorize_control_sharing(

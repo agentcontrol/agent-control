@@ -30,6 +30,7 @@ from ..auth_framework.target_context import complete_target_context
 from ..binding_features import validate_binding_write
 from ..db import AsyncSessionLocal, get_async_db
 from ..errors import APIValidationError, BadRequestError, ForbiddenError, NotFoundError
+from ..feature_flags import project_controls_enabled
 from ..models import ControlBinding
 from ..services.control_bindings import ControlBindingsService
 

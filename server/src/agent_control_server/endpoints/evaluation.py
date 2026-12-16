@@ -19,6 +19,7 @@ from ..auth_framework import Operation, Principal, require_operation
 from ..binding_features import binding_filters_enabled
 from ..db import AsyncSessionLocal
 from ..errors import APIValidationError, NotFoundError
+from ..feature_flags import project_controls_enabled
 from ..logging_utils import get_logger
 from ..models import Agent
 from ..services.controls import ControlService

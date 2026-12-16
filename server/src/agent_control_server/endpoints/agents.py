@@ -47,6 +47,7 @@ from ..errors import (
     ForbiddenError,
     NotFoundError,
 )
+from ..feature_flags import project_controls_enabled
 from ..logging_utils import get_logger
 from ..models import (
     Agent,
