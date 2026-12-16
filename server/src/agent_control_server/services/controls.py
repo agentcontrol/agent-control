@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement, Select
 
 from ..errors import APIValidationError, ConflictError, NotFoundError
+from ..feature_flags import project_controls_enabled
 from ..models import (
     Control,
     ControlBinding,
@@ -1074,6 +1075,11 @@ class ControlService:
         compromised or mis-routed caller cannot observe rows it did not
         ask for. Each joined table is filtered on the supplied namespace.
         """
+        # With the rollout flag off, ignore target project context so project-
+        # scoped controls are not added to runtime results.
+        if not project_controls_enabled():
+            target_project_id = None
+
         policy_control_ids = (
             select(policy_controls.c.control_id.label("control_id"))
             .select_from(

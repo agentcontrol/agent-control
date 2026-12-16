@@ -1,5 +1,4 @@
 import datetime as dt
-import os
 import uuid
 from copy import deepcopy
 from typing import Any
@@ -57,6 +56,7 @@ from ..errors import (
     ForbiddenError,
     NotFoundError,
 )
+from ..feature_flags import project_controls_enabled
 from ..logging_utils import get_logger
 from ..models import Agent, AgentData, Control
 from ..services.condition_traversal import iter_condition_leaves_with_paths
@@ -115,17 +115,13 @@ def _ensure_same_namespace_authorization(
     )
 
 
-def _project_authoring_enabled() -> bool:
-    return os.getenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES") == "enabled"
-
-
 async def _authorize_control_sharing(
     request: Request, control_id: int, desired: set[uuid.UUID] | None = None
 ) -> tuple[str, ControlProjectsResponse]:
     operation = Operation.PROJECT_CONTROLS_SHARE
     authorizer = get_authorizer(operation)
     if (
-        not _project_authoring_enabled()
+        not project_controls_enabled()
         or not isinstance(authorizer, IdentityResolver)
         or not authorizer.binding_target_authorization
     ):
@@ -134,6 +130,11 @@ async def _authorize_control_sharing(
             detail="Project sharing is unavailable.",
         )
     identity = await authorizer.resolve_identity(request, operation)
+    if not project_controls_enabled(identity):
+        raise ForbiddenError(
+            error_code=ErrorCode.AUTH_INSUFFICIENT_PRIVILEGES,
+            detail="Project sharing is unavailable.",
+        )
     async with AsyncSessionLocal() as db:
         service = ControlService(db)
         control = await service.get_active_control_or_404(
@@ -205,7 +206,7 @@ async def _authorize_control_update(
     service = ControlService(db)
     authorizer = get_authorizer(Operation.CONTROLS_UPDATE)
     if (
-        not _project_authoring_enabled()
+        not project_controls_enabled()
         or not isinstance(authorizer, IdentityResolver)
         or not authorizer.binding_target_authorization
     ):
@@ -215,6 +216,13 @@ async def _authorize_control_update(
         )
 
     identity = await authorizer.resolve_identity(request, Operation.CONTROLS_UPDATE)
+    if not project_controls_enabled(identity):
+        principal = await authorizer.authorize(request, Operation.CONTROLS_UPDATE)
+        return await service.get_active_control_or_404(
+            control_id,
+            namespace_key=principal.namespace_key,
+            for_update=True,
+        )
     async with AsyncSessionLocal() as scope_db:
         scope_service = ControlService(scope_db)
         current = await scope_service.get_active_control_or_404(
@@ -289,6 +297,7 @@ def _attachment_target_context(request: Request) -> dict[str, str] | None:
 async def _catalog_org_principal(
     request: Request, eligible_for_target: bool = False
 ) -> Principal | None:
+    eligible_for_target = eligible_for_target and project_controls_enabled()
     try:
         return await get_authorizer(Operation.CONTROLS_READ).authorize(
             request, Operation.CONTROLS_READ
@@ -302,6 +311,7 @@ async def _catalog_org_principal(
 async def _optional_attachment_target_principal(
     request: Request, eligible_for_target: bool = False
 ) -> Principal | None:
+    eligible_for_target = eligible_for_target and project_controls_enabled()
     include_attachments = request.query_params.get("include_attachments", "")
     if not eligible_for_target and include_attachments.lower() not in _TRUE_QUERY_VALUES:
         return None
@@ -850,7 +860,7 @@ async def create_control(
         operation = Operation.PROJECT_CONTROLS_CREATE
         authorizer = get_authorizer(operation)
         if (
-            not _project_authoring_enabled()
+            not project_controls_enabled()
             or not isinstance(authorizer, IdentityResolver)
             or not authorizer.binding_target_authorization
         ):
@@ -861,6 +871,11 @@ async def create_control(
         principal = await authorizer.authorize(
             http_request, operation, {"project_ids": [str(id_) for id_ in sorted(project_ids)]}
         )
+        if not project_controls_enabled(principal):
+            raise ForbiddenError(
+                error_code=ErrorCode.AUTH_INSUFFICIENT_PRIVILEGES,
+                detail="Project-scoped control authoring is unavailable.",
+            )
     else:
         operation = Operation.CONTROLS_CREATE
         principal = await get_authorizer(operation).authorize(http_request, operation)
@@ -1311,6 +1326,7 @@ async def validate_control_data(
     response_description="Paginated list of controls",
 )
 async def list_controls(
+    http_request: Request,
     cursor: int | None = Query(None, description="Control ID to start after"),
     limit: int = Query(_DEFAULT_PAGINATION_LIMIT, ge=1, le=_MAX_PAGINATION_LIMIT),
     name: str | None = Query(None, description="Filter by name (partial, case-insensitive)"),
@@ -1396,17 +1412,21 @@ async def list_controls(
     Example:
         GET /controls?limit=10&enabled=true&step_type=tool
     """
+    rollout_enabled = project_controls_enabled(principal, target_principal)
+    eligible_for_target = eligible_for_target and rollout_enabled
+    if not rollout_enabled and principal is None:
+        # A target reader may reach this endpoint while Orbit has the flag off
+        # or its registry predates the flag. Re-run the legacy controls.read
+        # authorization before returning the organization-wide catalog.
+        principal = await get_authorizer(Operation.CONTROLS_READ).authorize(
+            http_request, Operation.CONTROLS_READ
+        )
     _validate_attachment_filters(
         include_attachments=include_attachments or eligible_for_target,
         attachment_target_type=attachment_target_type,
         attachment_target_id=attachment_target_id,
     )
     if eligible_for_target:
-        if not _project_authoring_enabled():
-            raise ForbiddenError(
-                error_code=ErrorCode.AUTH_INSUFFICIENT_PRIVILEGES,
-                detail="The stream control catalog is unavailable.",
-            )
         if target_principal is None:
             raise APIValidationError(
                 error_code=ErrorCode.VALIDATION_ERROR,

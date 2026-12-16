@@ -60,10 +60,16 @@ Full guide: https://docs.agentcontrol.dev/components/server
 
 ### Project-associated control authoring
 
-With the shared rollout flag enabled and Orbit authorization configured,
+With `GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES=enabled`, Orbit's
+feature-flag registry recognizing the flag, and Orbit authorization configured,
 `PUT /api/v1/controls` accepts an optional `project_ids` list. Orbit must
 authorize creation in every selected project. Omit the list to create an
 organization control.
+
+When the flag is missing, disabled, or absent from Orbit's synced flag registry,
+project-scoped authoring, sharing, catalog eligibility, and runtime selection
+stay disabled. Agent Control also requires Orbit's auth grant to report the flag
+as enabled before using its project context.
 
 For definition and metadata updates, Agent Control reads the full project list
 from the stored control and asks Orbit to authorize the update in every project.

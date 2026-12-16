@@ -20,6 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..errors import BadRequestError, ConflictError, NotFoundError
+from ..feature_flags import project_controls_enabled
 from ..models import Control, ControlBinding, controls_projects
 from .evaluator_utils import parse_evaluator_ref_full
 
@@ -395,7 +396,7 @@ class ControlBindingsService:
         row = result.first()
         eligible = row is not None
         if row is not None and not row.is_global:
-            eligible = project_id is not None and bool(
+            eligible = project_controls_enabled() and project_id is not None and bool(
                 await self._db.scalar(
                     select(controls_projects.c.control_id).where(
                         controls_projects.c.namespace_key == namespace_key,
