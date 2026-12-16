@@ -58,6 +58,37 @@ Server configuration is driven by environment variables (database, auth, observa
 
 Full guide: https://docs.agentcontrol.dev/components/server
 
+### Project-associated control authoring
+
+With `GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES=enabled`, Orbit's
+feature-flag registry recognizing the flag, and Orbit authorization configured,
+`PUT /api/v1/controls` accepts an optional `project_ids` list. Orbit must
+authorize creation in every selected project. Omit the list to create an
+organization control.
+
+When the flag is missing, disabled, or absent from Orbit's synced flag registry,
+project-scoped authoring, sharing, catalog eligibility, and runtime selection
+stay disabled. Agent Control also requires Orbit's auth grant to report the flag
+as enabled before using its project context.
+
+For definition and metadata updates, Agent Control reads the full project list
+from the stored control and asks Orbit to authorize the update in every project.
+If the project list changes during authorization, the update returns HTTP 409.
+Project sharing and stream binding writes use separate authorization checks.
+
+Use `GET /api/v1/controls/{control_id}/projects` to load the current project list
+and sharing version. Send the replacement list and `expected_version` to
+`PUT /api/v1/controls/{control_id}/projects`. A stale version or a remaining
+binding blocks removal, including a disabled binding. Existing bindings in
+projects that stay on the list retain their settings.
+
+For the stream catalog, call `GET /api/v1/controls` with
+`eligible_for_target=true`, `attachment_target_type`, and
+`attachment_target_id`. Orbit resolves the stream's project. Agent Control
+filters to that project's shared controls and any readable organization
+controls before pagination. Set `include_attachments=true` for binding state
+on the selected stream.
+
 ### Binding lists with Orbit authorization
 
 When `AGENT_CONTROL_AUTH_UPSTREAM_URL` points to Orbit's

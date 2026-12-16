@@ -681,6 +681,11 @@ async def init_agent(
             target_type=request.target_type,
             target_id=request.target_id,
             bindings_only=binding_filters_enabled(),
+            target_project_id=(
+                target_principal.project_id
+                if target_principal and project_controls_enabled(target_principal)
+                else None
+            ),
         )
         return InitAgentResponse(created=created, controls=controls)
 
@@ -948,6 +953,11 @@ async def init_agent(
         target_type=request.target_type,
         target_id=request.target_id,
         bindings_only=binding_filters_enabled(),
+        target_project_id=(
+            target_principal.project_id
+            if target_principal and project_controls_enabled(target_principal)
+            else None
+        ),
     )
 
     return InitAgentResponse(
@@ -1675,6 +1685,11 @@ async def list_agent_controls(
         target_type=target_type,
         target_id=target_id,
         bindings_only=binding_filters_enabled(),
+        target_project_id=(
+            target_principal.project_id
+            if target_principal and project_controls_enabled(target_principal)
+            else None
+        ),
         rendered_state=rendered_state,
         enabled_state=enabled_state,
     )

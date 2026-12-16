@@ -4,6 +4,7 @@ import datetime as dt
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
+from uuid import UUID
 
 from agent_control_models import (
     ControlDefinition,
@@ -28,16 +29,17 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql import Select
+from sqlalchemy.sql import ColumnElement, Select
 
 from ..binding_features import binding_filters_enabled
-from ..errors import APIValidationError, BadRequestError, NotFoundError
+from ..errors import APIValidationError, BadRequestError, ConflictError, NotFoundError
 from ..models import (
     Control,
     ControlBinding,
     ControlVersion,
     agent_controls,
     agent_policies,
+    controls_projects,
     policy_controls,
 )
 from .control_definitions import (
@@ -142,6 +144,7 @@ class ControlService:
         data: dict[str, Any],
         cloned_from_control_id: int | None = None,
         seed_source_id: str | None = None,
+        is_global: bool = True,
     ) -> Control:
         """Create a new pending control row."""
         control = Control(
@@ -150,6 +153,7 @@ class ControlService:
             data=data,
             cloned_from_control_id=cloned_from_control_id,
             seed_source_id=seed_source_id,
+            is_global=is_global,
         )
         self._db.add(control)
         return control
@@ -217,6 +221,7 @@ class ControlService:
         stmt = select(Control).where(
             Control.id == control_id,
             Control.namespace_key == namespace_key,
+            Control.is_global.is_(True),
         )
         if for_update:
             stmt = stmt.with_for_update()
@@ -238,6 +243,7 @@ class ControlService:
         *,
         for_update: bool = False,
         namespace_key: str,
+        include_project_controls: bool = False,
     ) -> Control:
         """Load an active control row or raise CONTROL_NOT_FOUND.
 
@@ -250,6 +256,8 @@ class ControlService:
             Control.namespace_key == namespace_key,
             Control.deleted_at.is_(None),
         )
+        if not include_project_controls:
+            stmt = stmt.where(Control.is_global.is_(True))
         if for_update:
             stmt = stmt.with_for_update()
         result = await self._db.execute(stmt)
@@ -263,6 +271,90 @@ class ControlService:
                 hint="Verify the control ID is correct and the control has been created.",
             )
         return control
+
+    async def get_project_ids(self, control: Control) -> set[UUID]:
+        rows = await self._db.scalars(
+            select(controls_projects.c.project_id).where(
+                controls_projects.c.namespace_key == control.namespace_key,
+                controls_projects.c.control_id == control.id,
+            )
+        )
+        return set(rows)
+
+    async def add_project_links(self, control: Control, project_ids: set[UUID]) -> None:
+        """Insert the validated scope for a new control in the create transaction."""
+        if project_ids:
+            await self._db.execute(
+                controls_projects.insert(),
+                [
+                    {
+                        "namespace_key": control.namespace_key,
+                        "control_id": control.id,
+                        "project_id": project_id,
+                    }
+                    for project_id in sorted(project_ids)
+                ],
+            )
+
+    async def replace_project_links(
+        self, control: Control, *, current_ids: set[UUID], project_ids: set[UUID]
+    ) -> None:
+        """Replace sharing while holding the control lock used by binding attach."""
+        removed = current_ids - project_ids
+        if removed:
+            # A pre-scope binding has no verified owner. Keep access until it can be detached
+            # or classified, without disclosing that binding's target to the sharing caller.
+            unclassified = await self._db.scalar(
+                select(ControlBinding.id)
+                .where(
+                    ControlBinding.namespace_key == control.namespace_key,
+                    ControlBinding.control_id == control.id,
+                    ControlBinding.project_id.is_(None),
+                )
+                .limit(1)
+            )
+            if unclassified is not None:
+                raise ConflictError(
+                    error_code=ErrorCode.CONTROL_BINDING_CONFLICT,
+                    detail="Resolve unclassified stream bindings before removing project access.",
+                )
+            affected = await self._db.execute(
+                select(ControlBinding.target_id)
+                .where(
+                    ControlBinding.namespace_key == control.namespace_key,
+                    ControlBinding.control_id == control.id,
+                    ControlBinding.project_id.in_(removed),
+                )
+                .distinct()
+                .order_by(ControlBinding.target_id)
+                .limit(20)
+            )
+            targets = affected.scalars().all()
+            if targets:
+                raise ConflictError(
+                    error_code=ErrorCode.CONTROL_BINDING_CONFLICT,
+                    detail="Detach the affected bindings before removing project access.",
+                    errors=[
+                        ValidationErrorItem(
+                            resource="ControlBinding",
+                            field="target_id",
+                            code="binding_blocks_project_removal",
+                            message=target_id,
+                        )
+                        for target_id in targets
+                    ],
+                )
+            await self._db.execute(
+                delete(controls_projects).where(
+                    controls_projects.c.namespace_key == control.namespace_key,
+                    controls_projects.c.control_id == control.id,
+                    controls_projects.c.project_id.in_(removed),
+                )
+            )
+        added = project_ids - current_ids
+        if removed or added:
+            await self.add_project_links(control, added)
+            control.sharing_version += 1
 
     async def active_control_name_exists(
         self,
@@ -422,6 +514,7 @@ class ControlService:
         target_type: str | None = None,
         target_id: str | None = None,
         bindings_only: bool = False,
+        target_project_id: UUID | None = None,
         allow_invalid_step_name_regex: bool = False,
         rendered_state: AgentControlRenderedState = "rendered",
         enabled_state: AgentControlEnabledState = "enabled",
@@ -458,6 +551,7 @@ class ControlService:
             target_type=target_type,
             target_id=target_id,
             bindings_only=bindings_only,
+            target_project_id=target_project_id,
         )
 
         parsed_controls = [
@@ -483,6 +577,7 @@ class ControlService:
         target_type: str | None = None,
         target_id: str | None = None,
         bindings_only: bool = False,
+        target_project_id: UUID | None = None,
         allow_invalid_step_name_regex: bool = False,
     ) -> list[RuntimeControl]:
         """Return runtime-parsed controls for evaluation hot paths.
@@ -497,6 +592,7 @@ class ControlService:
             target_type=target_type,
             target_id=target_id,
             bindings_only=bindings_only,
+            target_project_id=target_project_id,
         )
         return parse_runtime_controls(
             db_controls,
@@ -519,11 +615,30 @@ class ControlService:
         tag: str | None,
         attachment_target_type: str | None = None,
         attachment_target_id: str | None = None,
+        catalog_project_id: UUID | None = None,
+        include_global: bool = True,
     ) -> ControlListPage:
         """Return paginated active controls for the browse endpoint."""
+        visibility: ColumnElement[bool] = (
+            Control.is_global.is_(True) if include_global else literal(False)
+        )
+        if catalog_project_id is not None:
+            visibility = or_(
+                visibility,
+                exists().where(
+                    controls_projects.c.namespace_key == Control.namespace_key,
+                    controls_projects.c.control_id == Control.id,
+                    controls_projects.c.project_id == catalog_project_id,
+                    Control.is_global.is_(False),
+                ),
+            )
         query = (
             select(Control)
-            .where(Control.namespace_key == namespace_key, Control.deleted_at.is_(None))
+            .where(
+                Control.namespace_key == namespace_key,
+                Control.deleted_at.is_(None),
+                visibility,
+            )
             .order_by(Control.id.desc())
         )
         query = self._apply_control_list_filters(
@@ -552,7 +667,11 @@ class ControlService:
         total_query = (
             select(func.count())
             .select_from(Control)
-            .where(Control.namespace_key == namespace_key, Control.deleted_at.is_(None))
+            .where(
+                Control.namespace_key == namespace_key,
+                Control.deleted_at.is_(None),
+                visibility,
+            )
         )
         total_query = self._apply_control_list_filters(
             total_query,
@@ -645,6 +764,7 @@ class ControlService:
         target_type: str | None = None,
         target_id: str | None = None,
         include_targets: bool = True,
+        include_direct: bool = True,
     ) -> dict[int, ControlAttachmentSet]:
         """Return direct policy, direct agent, and target attachments for controls."""
         if not control_ids:
@@ -664,23 +784,24 @@ class ControlService:
             control_id: 0 for control_id in unique_control_ids
         }
 
-        policy_result = await self._db.execute(
-            select(policy_controls.c.control_id, policy_controls.c.policy_id).where(
-                policy_controls.c.namespace_key == namespace_key,
-                policy_controls.c.control_id.in_(unique_control_ids),
+        if include_direct:
+            policy_result = await self._db.execute(
+                select(policy_controls.c.control_id, policy_controls.c.policy_id).where(
+                    policy_controls.c.namespace_key == namespace_key,
+                    policy_controls.c.control_id.in_(unique_control_ids),
+                )
             )
-        )
-        for control_id, policy_id in policy_result.all():
-            policy_ids_by_control[cast(int, control_id)].add(cast(int, policy_id))
+            for control_id, policy_id in policy_result.all():
+                policy_ids_by_control[cast(int, control_id)].add(cast(int, policy_id))
 
-        agent_result = await self._db.execute(
-            select(agent_controls.c.control_id, agent_controls.c.agent_name).where(
-                agent_controls.c.namespace_key == namespace_key,
-                agent_controls.c.control_id.in_(unique_control_ids),
+            agent_result = await self._db.execute(
+                select(agent_controls.c.control_id, agent_controls.c.agent_name).where(
+                    agent_controls.c.namespace_key == namespace_key,
+                    agent_controls.c.control_id.in_(unique_control_ids),
+                )
             )
-        )
-        for control_id, agent_name in agent_result.all():
-            agent_names_by_control[cast(int, control_id)].add(cast(str, agent_name))
+            for control_id, agent_name in agent_result.all():
+                agent_names_by_control[cast(int, control_id)].add(cast(str, agent_name))
 
         if include_targets:
             target_rank = (
@@ -992,14 +1113,31 @@ class ControlService:
         target_type: str | None = None,
         target_id: str | None = None,
         bindings_only: bool = False,
+        target_project_id: UUID | None = None,
     ) -> list[tuple[Control, dict[str, Any]]]:
-        """Resolve controls and effective data without changing stored definitions."""
+        """Resolve controls and effective data without changing stored definitions.
+
+        Project-scoped controls are included only when the caller provides a
+        project context and the control is associated with that project.
+        """
         has_target = target_type is not None and target_id is not None
         stmt = (
             select(Control)
             .where(Control.namespace_key == namespace_key, Control.deleted_at.is_(None))
             .order_by(Control.id.desc())
         )
+
+        project_scope: ColumnElement[bool] = Control.is_global.is_(True)
+        if target_project_id is not None:
+            project_scope = or_(
+                project_scope,
+                exists().where(
+                    controls_projects.c.namespace_key == Control.namespace_key,
+                    controls_projects.c.control_id == Control.id,
+                    controls_projects.c.project_id == target_project_id,
+                ),
+            )
+
         if has_target:
             target_binding = and_(
                 ControlBinding.control_id == Control.id,
@@ -1009,46 +1147,51 @@ class ControlService:
             )
             if bindings_only:
                 stmt = stmt.join(ControlBinding, target_binding).where(
-                    ControlBinding.enabled.is_(True)
+                    ControlBinding.enabled.is_(True), project_scope
                 )
             else:
                 stmt = stmt.outerjoin(ControlBinding, target_binding)
 
-        if not (has_target and bindings_only):
-            policy_control_ids = (
-                select(policy_controls.c.control_id)
-                .select_from(
-                    policy_controls.join(
-                        agent_policies,
-                        (policy_controls.c.policy_id == agent_policies.c.policy_id)
-                        & (policy_controls.c.namespace_key == agent_policies.c.namespace_key),
-                    )
-                )
-                .where(
-                    agent_policies.c.agent_name == agent_name,
-                    agent_policies.c.namespace_key == namespace_key,
-                    policy_controls.c.namespace_key == namespace_key,
+        policy_control_ids = (
+            select(policy_controls.c.control_id)
+            .select_from(
+                policy_controls.join(
+                    agent_policies,
+                    (policy_controls.c.policy_id == agent_policies.c.policy_id)
+                    & (policy_controls.c.namespace_key == agent_policies.c.namespace_key),
                 )
             )
-            direct_control_ids = select(agent_controls.c.control_id).where(
-                agent_controls.c.agent_name == agent_name,
-                agent_controls.c.namespace_key == namespace_key,
+            .where(
+                agent_policies.c.agent_name == agent_name,
+                agent_policies.c.namespace_key == namespace_key,
+                policy_controls.c.namespace_key == namespace_key,
             )
-            associated = Control.id.in_(union(policy_control_ids, direct_control_ids))
+        )
+        direct_control_ids = select(agent_controls.c.control_id).where(
+            agent_controls.c.agent_name == agent_name,
+            agent_controls.c.namespace_key == namespace_key,
+        )
+        associated = and_(
+            Control.id.in_(union(policy_control_ids, direct_control_ids)), project_scope
+        )
+
+        if has_target and not bindings_only:
             stmt = stmt.where(
-                or_(associated, ControlBinding.enabled.is_(True)) if has_target else associated
+                or_(associated, and_(ControlBinding.enabled.is_(True), project_scope))
             )
+        elif not has_target:
+            stmt = stmt.where(associated)
 
         if not (has_target and bindings_only):
             result = await self._db.execute(stmt)
-            return [(control, control.data) for control in result.scalars()]
+            return [(control, control.data) for control in result.scalars().unique()]
 
         result = await self._db.execute(
             stmt.add_columns(ControlBinding.step_names, ControlBinding.step_name_regex)
         )
         return [
             (control, _apply_step_name_filter(control.data, step_names, step_name_regex))
-            for control, step_names, step_name_regex in result.all()
+            for control, step_names, step_name_regex in result.unique().all()
         ]
 
     def _apply_control_list_filters(

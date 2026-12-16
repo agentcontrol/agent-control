@@ -429,7 +429,11 @@ class HttpUpstreamAuthProvider(RequestAuthorizer):
                 hint="Check the configured authorization identity URL.",
             )
         principal = self._handle_response(response, _IDENTITY_LOOKUP_LABEL, None)
-        return Principal(namespace_key=principal.namespace_key, caller_id=principal.caller_id)
+        return Principal(
+            namespace_key=principal.namespace_key,
+            caller_id=principal.caller_id,
+            extensions=principal.extensions,
+        )
 
     async def _post_upstream(
         self,

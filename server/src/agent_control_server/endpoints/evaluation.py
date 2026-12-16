@@ -183,6 +183,13 @@ async def _load_engine_controls(
             target_type=request.target_type,
             target_id=request.target_id,
             bindings_only=binding_filters_enabled(),
+            target_project_id=(
+                principal.project_id
+                if principal.target_id == request.target_id
+                and principal.target_type == request.target_type
+                and project_controls_enabled(principal)
+                else None
+            ),
             allow_invalid_step_name_regex=True,
         )
 

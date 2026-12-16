@@ -19,9 +19,14 @@ from copy import deepcopy
 from typing import Any
 
 import pytest
-from agent_control_server.auth_framework import Operation, Principal, set_authorizer
+from agent_control_models.errors import ErrorCode
 from fastapi import Request
 from fastapi.testclient import TestClient
+from sqlalchemy.engine import Engine
+
+from agent_control_server.auth_framework import Operation, Principal, set_authorizer
+from agent_control_server.errors import ForbiddenError
+from agent_control_server.models import Control, controls_projects
 
 from .utils import VALID_CONTROL_PAYLOAD, canonicalize_control_payload
 
@@ -29,9 +34,12 @@ from .utils import VALID_CONTROL_PAYLOAD, canonicalize_control_payload
 class RecordingAuthorizer:
     """Authorizer that records operation/context pairs for endpoint contract tests."""
 
-    def __init__(self, *, target_namespace_key: str = "default") -> None:
+    def __init__(
+        self, *, target_namespace_key: str = "default", project_id: uuid.UUID | None = None
+    ) -> None:
         self.calls: list[tuple[Operation, dict[str, Any] | None]] = []
         self.target_namespace_key = target_namespace_key
+        self.project_id = project_id
 
     async def authorize(
         self,
@@ -46,7 +54,183 @@ class RecordingAuthorizer:
             if operation is Operation.CONTROL_BINDINGS_READ and context is not None
             else "default"
         )
-        return Principal(namespace_key=namespace_key, is_admin=True)
+        return Principal(
+            namespace_key=namespace_key,
+            is_admin=True,
+            extensions=(
+                {"project_id": str(self.project_id)} if context and self.project_id else None
+            ),
+        )
+
+
+class ProjectAuthoringAuthorizer(RecordingAuthorizer):
+    binding_target_authorization = True
+
+    def __init__(self, allowed: set[str]) -> None:
+        super().__init__()
+        self.allowed = allowed
+        self.can_read_org = True
+
+    async def resolve_identity(self, request: Request, operation: Operation) -> Principal:
+        return Principal(namespace_key="default")
+
+    async def authorize(
+        self,
+        request: Request,
+        operation: Operation,
+        context: dict[str, Any] | None = None,
+    ) -> Principal:
+        if operation in {Operation.PROJECT_CONTROLS_CREATE, Operation.PROJECT_CONTROLS_UPDATE}:
+            assert context is not None
+            if not set(context["project_ids"]) <= self.allowed:
+                raise ForbiddenError(
+                    error_code=ErrorCode.AUTH_INSUFFICIENT_PRIVILEGES,
+                    detail="Project authoring denied.",
+                )
+        if operation == Operation.PROJECT_CONTROLS_SHARE:
+            assert context is not None
+            if not (
+                set(context["current_project_ids"]) & self.allowed
+                and set(context["changed_project_ids"]) <= self.allowed
+            ):
+                raise ForbiddenError(
+                    error_code=ErrorCode.AUTH_INSUFFICIENT_PRIVILEGES,
+                    detail="Project sharing denied.",
+                )
+        if operation == Operation.CONTROLS_READ and not self.can_read_org:
+            raise ForbiddenError(
+                error_code=ErrorCode.AUTH_INSUFFICIENT_PRIVILEGES,
+                detail="Organization control read denied.",
+            )
+        return await super().authorize(request, operation, context)
+
+
+def test_project_authoring_uses_every_stored_project(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES", "enabled")
+    project_ids = sorted(str(uuid.uuid4()) for _ in range(2))
+    data = canonicalize_control_payload(deepcopy(VALID_CONTROL_PAYLOAD))
+    create_request = {"name": "shared-control", "data": data, "project_ids": project_ids}
+    authorizer = ProjectAuthoringAuthorizer({project_ids[0]})
+    set_authorizer(authorizer)
+    assert client.put("/api/v1/controls", json=create_request).status_code == 403
+
+    authorizer.allowed.update(project_ids)
+    created = client.put("/api/v1/controls", json=create_request)
+    assert created.status_code == 200, created.text
+    control_url = f"/api/v1/controls/{created.json()['control_id']}"
+    assert client.get(control_url).status_code == 404
+
+    authorizer.allowed.remove(project_ids[1])
+    denied = client.patch(
+        control_url, json={"name": "edited", "project_ids": [project_ids[0]]}
+    )
+    assert denied.status_code == 403
+    assert client.put(f"{control_url}/data", json={"data": data}).status_code == 403
+    authorizer.allowed.update(project_ids)
+    response = client.patch(control_url, json={"name": "edited"})
+    assert response.status_code == 200, response.text
+    assert response.json()["name"] == "edited"
+    assert (Operation.PROJECT_CONTROLS_UPDATE, {"project_ids": project_ids}) in authorizer.calls
+
+
+def test_project_creation_with_flag_off_does_not_fall_back_to_org_creation(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES", raising=False)
+    authorizer = ProjectAuthoringAuthorizer(set())
+    set_authorizer(authorizer)
+    data = canonicalize_control_payload(deepcopy(VALID_CONTROL_PAYLOAD))
+    response = client.put(
+        "/api/v1/controls",
+        json={"name": "would-be-shared", "data": data, "project_ids": [str(uuid.uuid4())]},
+    )
+    assert response.status_code == 403
+    assert (Operation.CONTROLS_CREATE, None) not in authorizer.calls
+
+
+def _create_shared_control(client: TestClient, *, name: str, project_ids: list[str]) -> int:
+    data = canonicalize_control_payload(deepcopy(VALID_CONTROL_PAYLOAD))
+    response = client.put(
+        "/api/v1/controls", json={"name": name, "data": data, "project_ids": project_ids}
+    )
+    assert response.status_code == 200, response.text
+    return int(response.json()["control_id"])
+
+
+def test_sharing_requires_changed_projects_and_blocks_disabled_bindings(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES", "enabled")
+    project_a, project_b, project_c = [str(uuid.uuid4()) for _ in range(3)]
+    authorizer = ProjectAuthoringAuthorizer({project_a, project_b})
+    set_authorizer(authorizer)
+    control_id = _create_shared_control(
+        client, name="shared-control", project_ids=[project_a, project_b]
+    )
+    url = f"/api/v1/controls/{control_id}/projects"
+    authorizer.allowed.remove(project_b)
+    assert client.get(url).json() == {"project_ids": sorted([project_a, project_b]), "version": 1}
+    add_c = {"project_ids": [project_a, project_b, project_c], "expected_version": 1}
+    assert client.put(url, json=add_c).status_code == 403
+    authorizer.allowed.add(project_c)
+    assert client.put(url, json=add_c).status_code == 200
+    assert client.put(url, json=add_c).status_code == 409
+
+    target = {"control_id": control_id, "target_type": "log_stream", "target_id": str(uuid.uuid4())}
+    authorizer.project_id = uuid.UUID(project_a)
+    attach = client.put("/api/v1/control-bindings/by-key", json={**target, "enabled": False})
+    assert attach.status_code == 200, attach.text
+    retained_target = {**target, "target_id": str(uuid.uuid4())}
+    authorizer.project_id = uuid.UUID(project_b)
+    retained_attachment = client.put("/api/v1/control-bindings/by-key", json=retained_target)
+    assert retained_attachment.status_code == 200, retained_attachment.text
+    remove_a = {"project_ids": [project_b, project_c], "expected_version": 2}
+    assert client.put(url, json=remove_a).status_code == 409
+    authorizer.project_id = uuid.UUID(project_a)
+    assert client.post("/api/v1/control-bindings/by-key:delete", json=target).status_code == 200
+    removed = client.put(url, json=remove_a)
+    assert removed.status_code == 200, removed.text
+    assert removed.json() == {"project_ids": sorted([project_b, project_c]), "version": 3}
+    authorizer.project_id = uuid.UUID(project_b)
+    retained = client.get("/api/v1/control-bindings", params=retained_target)
+    assert retained.status_code == 200, retained.text
+    assert retained.json()["bindings"][0]["enabled"] is True
+
+
+def test_stream_catalog_filters_scope_before_count_and_pagination(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES", "enabled")
+    project_a, project_b = str(uuid.uuid4()), str(uuid.uuid4())
+    authorizer = ProjectAuthoringAuthorizer({project_a, project_b})
+    authorizer.project_id = uuid.UUID(project_a)
+    set_authorizer(authorizer)
+    org_id = _create_control(client)
+    eligible_id = _create_shared_control(client, name="available-control", project_ids=[project_a])
+    _create_shared_control(client, name="hidden-control", project_ids=[project_b])
+    params = {
+        "eligible_for_target": "true",
+        "attachment_target_type": "log_stream",
+        "attachment_target_id": str(uuid.uuid4()),
+        "include_attachments": "true",
+        "limit": "1",
+    }
+    response = client.get("/api/v1/controls", params=params)
+    assert response.status_code == 200, response.text
+    page = response.json()
+    assert [(row["id"], row["is_global"]) for row in page["controls"]] == [(eligible_id, False)]
+    assert page["controls"][0]["attachments"]["targets"] == []
+    assert page["pagination"]["total"] == 2
+    next_page = client.get(
+        "/api/v1/controls", params={**params, "cursor": page["pagination"]["next_cursor"]}
+    ).json()
+    assert [row["id"] for row in next_page["controls"]] == [org_id]
+    authorizer.can_read_org = False
+    scoped_page = client.get("/api/v1/controls", params=params).json()
+    assert [row["id"] for row in scoped_page["controls"]] == [eligible_id]
+    assert scoped_page["pagination"]["total"] == 1
 
 
 def _agent_payload(
@@ -158,6 +342,51 @@ def test_init_agent_with_target_merges_direct_and_target_controls(
     body = _register_agent(client, agent_name, target_type="env", target_id="prod")
     returned_ids = {c["id"] for c in body["controls"]}
     assert returned_ids == {direct_id, target_id_ctrl}
+
+
+def test_project_control_requires_an_eligible_project_grant(
+    client: TestClient, db_engine: Engine
+) -> None:
+    project_id = uuid.uuid4()
+    agent_name = f"agent-{uuid.uuid4().hex[:12]}"
+    control_id = _create_control(client)
+    _register_agent(client, agent_name)
+    _attach_direct(client, agent_name, control_id)
+    with db_engine.begin() as conn:
+        conn.execute(
+            Control.__table__.update().where(Control.id == control_id).values(is_global=False)
+        )
+        conn.execute(
+            controls_projects.insert().values(
+                namespace_key="default", control_id=control_id, project_id=project_id
+            )
+        )
+
+    attach_request = {"control_id": control_id, "target_type": "env", "target_id": "prod"}
+    attach_url = "/api/v1/control-bindings/by-key"
+    set_authorizer(RecordingAuthorizer(project_id=uuid.uuid4()))
+    assert client.put(attach_url, json=attach_request).status_code == 404
+    assert _list_effective_via_get(client, agent_name) == []
+
+    set_authorizer(RecordingAuthorizer(project_id=project_id))
+    assert client.put(attach_url, json=attach_request).status_code == 200
+    assert _list_effective_via_get(
+        client, agent_name, target_type="env", target_id="prod"
+    ) == [control_id]
+
+    set_authorizer(RecordingAuthorizer())
+    assert _list_effective_via_get(client, agent_name, target_type="env", target_id="prod") == []
+
+    with db_engine.begin() as conn:
+        conn.execute(
+            controls_projects.delete().where(
+                controls_projects.c.namespace_key == "default",
+                controls_projects.c.control_id == control_id,
+                controls_projects.c.project_id == project_id,
+            )
+        )
+    set_authorizer(RecordingAuthorizer(project_id=project_id))
+    assert _list_effective_via_get(client, agent_name, target_type="env", target_id="prod") == []
 
 
 def test_init_agent_newly_created_with_target_picks_up_pre_existing_bindings(

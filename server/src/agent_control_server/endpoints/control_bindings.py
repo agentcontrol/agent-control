@@ -164,6 +164,7 @@ async def create_control_binding(
         control_id=request.control_id,
         enabled=request.enabled,
         step_filter=validate_binding_write(request, enabled=request.enabled),
+        project_id=principal.project_id if project_controls_enabled(principal) else None,
     )
     await db.commit()
     await db.refresh(binding)
@@ -378,6 +379,7 @@ async def upsert_control_binding_by_key(
         control_id=request.control_id,
         enabled=request.enabled,
         step_filter=validate_binding_write(request, enabled=request.enabled),
+        project_id=principal.project_id if project_controls_enabled(principal) else None,
     )
     await db.commit()
     await db.refresh(binding)
