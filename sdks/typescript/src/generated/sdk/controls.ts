@@ -6,6 +6,7 @@ import { controlsCloneAndBindControl } from "../funcs/controls-clone-and-bind-co
 import { controlsCreate } from "../funcs/controls-create.js";
 import { controlsDelete } from "../funcs/controls-delete.js";
 import { controlsGetData } from "../funcs/controls-get-data.js";
+import { controlsGetProjects } from "../funcs/controls-get-projects.js";
 import { controlsGetSchema } from "../funcs/controls-get-schema.js";
 import { controlsGetVersion } from "../funcs/controls-get-version.js";
 import { controlsGet } from "../funcs/controls-get.js";
@@ -14,6 +15,7 @@ import { controlsList } from "../funcs/controls-list.js";
 import { controlsRenderTemplate } from "../funcs/controls-render-template.js";
 import { controlsUpdateData } from "../funcs/controls-update-data.js";
 import { controlsUpdateMetadata } from "../funcs/controls-update-metadata.js";
+import { controlsUpdateProjects } from "../funcs/controls-update-projects.js";
 import { controlsValidateData } from "../funcs/controls-validate-data.js";
 import { ClientSDK, RequestOptions } from "../lib/sdks.js";
 import * as models from "../models/index.js";
@@ -320,6 +322,42 @@ export class Controls extends ClientSDK {
     options?: RequestOptions,
   ): Promise<models.SetControlDataResponse> {
     return unwrapAsync(controlsUpdateData(
+      this,
+      request,
+      options,
+    ));
+  }
+
+  /**
+   * Get Control Projects
+   *
+   * @remarks
+   * Read a control's sharing scope as a project sharing manager.
+   */
+  async getProjects(
+    request:
+      operations.GetControlProjectsApiV1ControlsControlIdProjectsGetRequest,
+    options?: RequestOptions,
+  ): Promise<models.ControlProjectsResponse> {
+    return unwrapAsync(controlsGetProjects(
+      this,
+      request,
+      options,
+    ));
+  }
+
+  /**
+   * Update Control Projects
+   *
+   * @remarks
+   * Replace the project list after checking changed projects and remaining bindings.
+   */
+  async updateProjects(
+    request:
+      operations.UpdateControlProjectsApiV1ControlsControlIdProjectsPutRequest,
+    options?: RequestOptions,
+  ): Promise<models.ControlProjectsResponse> {
+    return unwrapAsync(controlsUpdateProjects(
       this,
       request,
       options,

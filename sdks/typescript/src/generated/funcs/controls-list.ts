@@ -129,6 +129,7 @@ async function $do(
     "attachment_target_type": payload?.attachment_target_type,
     "cloned": payload?.cloned,
     "cursor": payload?.cursor,
+    "eligible_for_target": payload?.eligible_for_target,
     "enabled": payload?.enabled,
     "execution": payload?.execution,
     "include_attachments": payload?.include_attachments,

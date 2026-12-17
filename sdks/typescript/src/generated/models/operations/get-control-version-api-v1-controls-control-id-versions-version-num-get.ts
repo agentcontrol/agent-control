@@ -9,6 +9,14 @@ export type GetControlVersionApiV1ControlsControlIdVersionsVersionNumGetRequest 
   {
     controlId: number;
     versionNum: number;
+    /**
+     * Stream target type
+     */
+    attachmentTargetType?: string | null | undefined;
+    /**
+     * Stream target ID
+     */
+    attachmentTargetId?: string | null | undefined;
   };
 
 /** @internal */
@@ -16,6 +24,8 @@ export type GetControlVersionApiV1ControlsControlIdVersionsVersionNumGetRequest$
   {
     control_id: number;
     version_num: number;
+    attachment_target_type?: string | null | undefined;
+    attachment_target_id?: string | null | undefined;
   };
 
 /** @internal */
@@ -27,11 +37,15 @@ export const GetControlVersionApiV1ControlsControlIdVersionsVersionNumGetRequest
     z.object({
       controlId: z.int(),
       versionNum: z.int(),
+      attachmentTargetType: z.optional(z.nullable(z.string())),
+      attachmentTargetId: z.optional(z.nullable(z.string())),
     }),
     z.transform((v) => {
       return remap$(v, {
         controlId: "control_id",
         versionNum: "version_num",
+        attachmentTargetType: "attachment_target_type",
+        attachmentTargetId: "attachment_target_id",
       });
     }),
   );
