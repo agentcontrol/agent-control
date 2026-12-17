@@ -1,101 +1,62 @@
-name: Release TypeScript SDK
+name: Export TypeScript SDK for PR 310
 
 on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Run semantic-release in dry-run mode
+        description: Export only
         required: true
         type: boolean
         default: true
 
+permissions:
+  contents: read
+
 jobs:
-  release-sdk-ts:
+  export-sdk:
+    if: inputs.dry_run
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      id-token: write
-      issues: write
-      pull-requests: write
-    env:
-      SPEAKEASY_API_KEY: ${{ secrets.SPEAKEASY_API_KEY }}
-      # npm provenance publish is rejected for private GitHub repositories (E422).
-      NPM_CONFIG_PROVENANCE: "false"
-
+    timeout-minutes: 20
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Check out Agent Control
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          fetch-depth: 0
-          token: ${{ secrets.GALILEO_AUTOMATION_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: "3.12"
-
-      - name: Setup uv
-        uses: astral-sh/setup-uv@v4
-
+      - name: Set up uv
+        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a
       - name: Sync Python dependencies
         run: make sync
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: "22.14.0"
-          registry-url: "https://registry.npmjs.org"
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@v4
+          node-version: "20"
+      - name: Set up pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
           version: 9
-
-      - name: Install TypeScript SDK dependencies
-        working-directory: ./sdks/typescript
+      - name: Install SDK test dependencies
+        working-directory: sdks/typescript
         run: pnpm install --frozen-lockfile
-
-      - name: Install pinned Speakeasy CLI
-        run: make -C sdks/typescript speakeasy-install
-
-      - name: Generate OpenAPI from server code and verify TypeScript client drift
-        run: make sdk-ts-generate-check
-
-      - name: Lint TypeScript SDK
-        run: make sdk-ts-lint
-
-      - name: Typecheck TypeScript SDK
-        run: make sdk-ts-typecheck
-
-      - name: Test TypeScript SDK
-        run: make sdk-ts-test
-
-      - name: Build TypeScript SDK
-        run: make sdk-ts-build
-
-      - name: Run semantic-release
-        working-directory: ./sdks/typescript
+      - name: Regenerate the TypeScript SDK
         env:
-          GITHUB_TOKEN: ${{ secrets.GALILEO_AUTOMATION_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          SPEAKEASY_API_KEY: ${{ secrets.SPEAKEASY_API_KEY }}
+        run: make sdk-ts-generate
+      - name: Verify the regenerated SDK
+        run: make sdk-ts-name-check sdk-ts-typecheck sdk-ts-test
+      - name: Package generated files only
         run: |
           set -euo pipefail
-
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.dry_run }}" == "true" ]]; then
-            echo "Running semantic-release dry-run."
-            pnpm run release:dry-run
-            exit 0
-          fi
-
-          if [[ "${{ github.ref_name }}" != "main" ]]; then
-            echo "Publish runs must be dispatched from main. Current ref: ${{ github.ref_name }}"
-            exit 1
-          fi
-
-          if [[ -z "${NPM_TOKEN}" ]]; then
-            echo "NPM_TOKEN secret is required for publish runs."
-            exit 1
-          fi
-
-          pnpm run release
+          tar -czf "$RUNNER_TEMP/ac310-typescript-sdk.tar.gz" \
+            sdks/typescript/src/generated sdks/typescript/overlays/method-names.overlay.yaml
+          (cd "$RUNNER_TEMP" && sha256sum ac310-typescript-sdk.tar.gz > ac310-typescript-sdk.sha256)
+      - name: Upload generated SDK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ac310-typescript-sdk
+          path: ${{ runner.temp }}/ac310-typescript-sdk.*
+          if-no-files-found: error
+          retention-days: 1
