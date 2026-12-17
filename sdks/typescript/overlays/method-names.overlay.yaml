@@ -200,6 +200,16 @@ actions:
       x-speakeasy-group: controls
       x-speakeasy-name-override: updateData
 
+  - target: $["paths"]["/api/v1/controls/{control_id}/projects"]["get"]
+    update:
+      x-speakeasy-group: controls
+      x-speakeasy-name-override: getProjects
+
+  - target: $["paths"]["/api/v1/controls/{control_id}/projects"]["put"]
+    update:
+      x-speakeasy-group: controls
+      x-speakeasy-name-override: updateProjects
+
   - target: $["paths"]["/api/v1/controls/{control_id}/versions"]["get"]
     update:
       x-speakeasy-group: controls
