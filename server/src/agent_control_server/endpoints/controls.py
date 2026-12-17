@@ -200,24 +200,24 @@ async def update_control_projects(
     return ControlProjectsResponse(project_ids=sorted(desired), version=control.sharing_version)
 
 
-async def _authorize_control_update(
-    request: Request, control_id: int, db: AsyncSession = Depends(get_async_db)
+async def _authorize_control_mutation(
+    request: Request, control_id: int, db: AsyncSession, org_operation: Operation
 ) -> Control:
     service = ControlService(db)
-    authorizer = get_authorizer(Operation.CONTROLS_UPDATE)
+    authorizer = get_authorizer(org_operation)
     if (
         not project_controls_enabled()
         or not isinstance(authorizer, IdentityResolver)
         or not authorizer.binding_target_authorization
     ):
-        principal = await authorizer.authorize(request, Operation.CONTROLS_UPDATE)
+        principal = await authorizer.authorize(request, org_operation)
         return await service.get_active_control_or_404(
             control_id, namespace_key=principal.namespace_key, for_update=True
         )
 
-    identity = await authorizer.resolve_identity(request, Operation.CONTROLS_UPDATE)
+    identity = await authorizer.resolve_identity(request, org_operation)
     if not project_controls_enabled(identity):
-        principal = await authorizer.authorize(request, Operation.CONTROLS_UPDATE)
+        principal = await authorizer.authorize(request, org_operation)
         return await service.get_active_control_or_404(
             control_id,
             namespace_key=principal.namespace_key,
@@ -232,13 +232,18 @@ async def _authorize_control_update(
         project_ids = set() if is_global else await scope_service.get_project_ids(current)
 
     if is_global:
-        principal = await authorizer.authorize(request, Operation.CONTROLS_UPDATE)
+        principal = await authorizer.authorize(request, org_operation)
     elif project_ids:
         principal = await get_authorizer(Operation.PROJECT_CONTROLS_UPDATE).authorize(
             request,
             Operation.PROJECT_CONTROLS_UPDATE,
             {"project_ids": [str(project_id) for project_id in sorted(project_ids)]},
         )
+        if not project_controls_enabled(principal):
+            raise ForbiddenError(
+                error_code=ErrorCode.AUTH_INSUFFICIENT_PRIVILEGES,
+                detail="Project-scoped control authoring is unavailable.",
+            )
     else:
         raise NotFoundError(
             error_code=ErrorCode.CONTROL_NOT_FOUND, detail="Control not found.", resource="Control"
@@ -256,10 +261,22 @@ async def _authorize_control_update(
     ):
         raise ConflictError(
             error_code=ErrorCode.VALIDATION_ERROR,
-            detail="Control project access changed while the edit was being authorized.",
+            detail="Control project access changed while the operation was being authorized.",
             hint="Reload the control and retry.",
         )
     return control
+
+
+async def _authorize_control_update(
+    request: Request, control_id: int, db: AsyncSession = Depends(get_async_db)
+) -> Control:
+    return await _authorize_control_mutation(request, control_id, db, Operation.CONTROLS_UPDATE)
+
+
+async def _authorize_control_delete(
+    request: Request, control_id: int, db: AsyncSession = Depends(get_async_db)
+) -> Control:
+    return await _authorize_control_mutation(request, control_id, db, Operation.CONTROLS_DELETE)
 
 
 async def _clone_and_bind_context(request: Request) -> dict[str, Any]:
@@ -292,6 +309,75 @@ def _attachment_target_context(request: Request) -> dict[str, str] | None:
             "target_id": request.query_params.get("attachment_target_id"),
         }
     )
+
+
+def _control_not_found(control_id: int) -> NotFoundError:
+    return NotFoundError(
+        error_code=ErrorCode.CONTROL_NOT_FOUND,
+        detail=f"Control with ID '{control_id}' not found",
+        resource="Control",
+        resource_id=str(control_id),
+        hint="Verify the control ID is correct and the control has been created.",
+    )
+
+
+async def _authorize_control_read(
+    control_id: int,
+    request: Request,
+    attachment_target_type: str | None = Query(None, description="Stream target type"),
+    attachment_target_id: str | None = Query(None, description="Stream target ID"),
+    db: AsyncSession = Depends(get_async_db),
+    principal: Principal = Depends(require_operation(Operation.CONTROLS_READ)),
+) -> Control:
+    """Authorize stream reads by the resolved project and unscoped reads by sharing access."""
+    service = ControlService(db)
+    control = await service.get_control_or_404(
+        control_id,
+        namespace_key=principal.namespace_key,
+        include_project_controls=project_controls_enabled(principal),
+    )
+    if control.is_global:
+        return control
+
+    if attachment_target_type is not None or attachment_target_id is not None:
+        target = _attachment_target_context(request)
+        if target is None:
+            raise APIValidationError(
+                error_code=ErrorCode.VALIDATION_ERROR,
+                detail="Supply valid attachment_target_type and attachment_target_id together.",
+            )
+        operation = Operation.CONTROL_BINDINGS_READ
+        grant = await get_authorizer(operation).authorize(request, operation, target)
+        _ensure_same_namespace_authorization(principal, grant)
+        if (
+            not project_controls_enabled(grant)
+            or grant.project_id is None
+            or grant.project_id not in await service.get_project_ids(control)
+        ):
+            raise _control_not_found(control_id)
+        return control
+
+    project_ids = await service.get_project_ids(control)
+    if not project_ids:
+        raise _control_not_found(control_id)
+    # The existing sharing check permits an owner or editor of any associated
+    # project. Reading a definition does not require edit access to every project.
+    operation = Operation.PROJECT_CONTROLS_SHARE
+    try:
+        grant = await get_authorizer(operation).authorize(
+            request,
+            operation,
+            {
+                "current_project_ids": [str(project_id) for project_id in sorted(project_ids)],
+                "changed_project_ids": [],
+            },
+        )
+    except ForbiddenError:
+        raise _control_not_found(control_id) from None
+    _ensure_same_namespace_authorization(principal, grant)
+    if not project_controls_enabled(grant) or project_ids != await service.get_project_ids(control):
+        raise _control_not_found(control_id)
+    return control
 
 
 async def _catalog_org_principal(
@@ -1083,8 +1169,7 @@ async def get_control_schema() -> GetControlSchemaResponse:
 )
 async def get_control(
     control_id: int,
-    db: AsyncSession = Depends(get_async_db),
-    principal: Principal = Depends(require_operation(Operation.CONTROLS_READ)),
+    control: Control = Depends(_authorize_control_read),
 ) -> GetControlResponse:
     """
     Retrieve a control by ID including its name and configuration data.
@@ -1099,9 +1184,8 @@ async def get_control(
     Raises:
         HTTPException 404: Control not found
     """
-    control = await ControlService(db).get_active_control_or_404(
-        control_id, namespace_key=principal.namespace_key
-    )
+    if control.deleted_at is not None:
+        raise _control_not_found(control_id)
     control_data = _parse_stored_control_data(
         control.data,
         control_name=control.name,
@@ -1111,6 +1195,7 @@ async def get_control(
     return GetControlResponse(
         id=control.id,
         name=control.name,
+        is_global=None if control.is_global else False,
         cloned_from_control_id=control.cloned_from_control_id,
         data=control_data,
     )
@@ -1125,8 +1210,7 @@ async def get_control(
 )
 async def get_control_data(
     control_id: int,
-    db: AsyncSession = Depends(get_async_db),
-    principal: Principal = Depends(require_operation(Operation.CONTROLS_READ)),
+    control: Control = Depends(_authorize_control_read),
 ) -> GetControlDataResponse:
     """
     Retrieve the configuration data for a control.
@@ -1144,9 +1228,8 @@ async def get_control_data(
         HTTPException 404: Control not found
         HTTPException 422: Control data is corrupted
     """
-    control = await ControlService(db).get_active_control_or_404(
-        control_id, namespace_key=principal.namespace_key
-    )
+    if control.deleted_at is not None:
+        raise _control_not_found(control_id)
     control_data = _parse_stored_control_data(
         control.data,
         control_name=control.name,
@@ -1168,14 +1251,15 @@ async def list_control_versions(
     ),
     limit: int = Query(_DEFAULT_PAGINATION_LIMIT, ge=1, le=_MAX_PAGINATION_LIMIT),
     db: AsyncSession = Depends(get_async_db),
-    principal: Principal = Depends(require_operation(Operation.CONTROLS_READ)),
+    control: Control = Depends(_authorize_control_read),
 ) -> ListControlVersionsResponse:
     """List control versions ordered newest-first using cursor-based pagination."""
     page = await ControlService(db).list_versions(
         control_id,
-        namespace_key=principal.namespace_key,
+        namespace_key=control.namespace_key,
         cursor=cursor,
         limit=limit,
+        include_project_controls=not control.is_global,
     )
 
     return ListControlVersionsResponse(
@@ -1207,11 +1291,14 @@ async def get_control_version(
     control_id: int,
     version_num: int,
     db: AsyncSession = Depends(get_async_db),
-    principal: Principal = Depends(require_operation(Operation.CONTROLS_READ)),
+    control: Control = Depends(_authorize_control_read),
 ) -> GetControlVersionResponse:
     """Return a specific control version, including its raw persisted snapshot."""
     version = await ControlService(db).get_version_or_404(
-        control_id, version_num, namespace_key=principal.namespace_key
+        control_id,
+        version_num,
+        namespace_key=control.namespace_key,
+        include_project_controls=not control.is_global,
     )
     return GetControlVersionResponse(
         version_num=version.version_num,
@@ -1584,7 +1671,7 @@ async def delete_control(
         "If false, fail if control is associated with any policy or agent.",
     ),
     db: AsyncSession = Depends(get_async_db),
-    principal: Principal = Depends(require_operation(Operation.CONTROLS_DELETE)),
+    control: Control = Depends(_authorize_control_delete),
 ) -> DeleteControlResponse:
     """
     Delete a control by ID.
@@ -1607,10 +1694,7 @@ async def delete_control(
     """
     control_service = ControlService(db)
     bindings_service = ControlBindingsService(db)
-    namespace_key = principal.namespace_key
-    control = await control_service.get_active_control_or_404(
-        control_id, namespace_key=namespace_key, for_update=True
-    )
+    namespace_key = control.namespace_key
 
     associations = await control_service.list_control_associations(
         control_id, namespace_key=namespace_key

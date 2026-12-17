@@ -71,10 +71,17 @@ project-scoped authoring, sharing, catalog eligibility, and runtime selection
 stay disabled. Agent Control also requires Orbit's auth grant to report the flag
 as enabled before using its project context.
 
-For definition and metadata updates, Agent Control reads the full project list
-from the stored control and asks Orbit to authorize the update in every project.
-If the project list changes during authorization, the update returns HTTP 409.
-Project sharing and stream binding writes use separate authorization checks.
+For definition updates, metadata updates, and deletion, Agent Control reads the
+stored project list and requires control update permission in every associated
+project. If the list changes during authorization, the operation returns HTTP
+409. Project sharing and stream binding writes use separate checks.
+
+For project control details, data, and version history, an owner or editor of
+an associated project can use the control ID directly. From a stream, pass
+`attachment_target_type` and `attachment_target_id` to those GET endpoints.
+Agent Control verifies read access to the stream and checks that its resolved
+project is associated with the control. The details response identifies a
+project control with `is_global: false`.
 
 Use `GET /api/v1/controls/{control_id}/projects` to load the current project list
 and sharing version. Send the replacement list and `expected_version` to

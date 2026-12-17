@@ -365,6 +365,11 @@ class GetControlResponse(BaseModel):
 
     id: int = Field(..., description="Control ID")
     name: str = Field(..., description="Control name")
+    is_global: bool | None = Field(
+        None,
+        description="Scope of a project-associated control",
+        exclude_if=lambda value: value is None,
+    )
     cloned_from_control_id: int | None = Field(
         None, description="Source control ID when this control is a clone."
     )

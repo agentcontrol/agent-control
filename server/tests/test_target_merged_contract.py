@@ -35,11 +35,16 @@ class RecordingAuthorizer:
     """Authorizer that records operation/context pairs for endpoint contract tests."""
 
     def __init__(
-        self, *, target_namespace_key: str = "default", project_id: uuid.UUID | None = None
+        self,
+        *,
+        target_namespace_key: str = "default",
+        project_id: uuid.UUID | None = None,
+        rollout_enabled: bool = False,
     ) -> None:
         self.calls: list[tuple[Operation, dict[str, Any] | None]] = []
         self.target_namespace_key = target_namespace_key
         self.project_id = project_id
+        self.rollout_enabled = rollout_enabled
 
     async def authorize(
         self,
@@ -58,7 +63,8 @@ class RecordingAuthorizer:
             namespace_key=namespace_key,
             is_admin=True,
             extensions=(
-                {"project_id": str(self.project_id)} if context and self.project_id else None
+                {"project_controls_enabled": self.rollout_enabled}
+                | ({"project_id": str(self.project_id)} if context and self.project_id else {})
             ),
         )
 
@@ -67,12 +73,14 @@ class ProjectAuthoringAuthorizer(RecordingAuthorizer):
     binding_target_authorization = True
 
     def __init__(self, allowed: set[str]) -> None:
-        super().__init__()
+        super().__init__(rollout_enabled=True)
         self.allowed = allowed
         self.can_read_org = True
 
     async def resolve_identity(self, request: Request, operation: Operation) -> Principal:
-        return Principal(namespace_key="default")
+        return Principal(
+            namespace_key="default", extensions={"project_controls_enabled": self.rollout_enabled}
+        )
 
     async def authorize(
         self,
@@ -120,19 +128,70 @@ def test_project_authoring_uses_every_stored_project(
     created = client.put("/api/v1/controls", json=create_request)
     assert created.status_code == 200, created.text
     control_url = f"/api/v1/controls/{created.json()['control_id']}"
-    assert client.get(control_url).status_code == 404
+    assert client.get(control_url).json()["is_global"] is False
 
     authorizer.allowed.remove(project_ids[1])
-    denied = client.patch(
-        control_url, json={"name": "edited", "project_ids": [project_ids[0]]}
-    )
+    denied = client.patch(control_url, json={"name": "edited", "project_ids": [project_ids[0]]})
     assert denied.status_code == 403
     assert client.put(f"{control_url}/data", json={"data": data}).status_code == 403
+    assert client.delete(control_url, params={"force": True}).status_code == 403
     authorizer.allowed.update(project_ids)
     response = client.patch(control_url, json={"name": "edited"})
     assert response.status_code == 200, response.text
     assert response.json()["name"] == "edited"
     assert (Operation.PROJECT_CONTROLS_UPDATE, {"project_ids": project_ids}) in authorizer.calls
+
+
+def test_project_control_read_and_delete_require_the_stored_scope(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES", "enabled")
+    project_a, project_b, other_project = [uuid.uuid4() for _ in range(3)]
+    project_ids = [str(project_a), str(project_b)]
+    authorizer = ProjectAuthoringAuthorizer(set(project_ids))
+    set_authorizer(authorizer)
+    control_id = _create_shared_control(client, name="scoped", project_ids=project_ids)
+    url = f"/api/v1/controls/{control_id}"
+    stream_id = str(uuid.uuid4())
+    params = {"attachment_target_type": "log_stream", "attachment_target_id": stream_id}
+    binding = {"control_id": control_id, "target_type": "log_stream", "target_id": stream_id}
+
+    # A project reader can load the details from an eligible stream without edit rights.
+    authorizer.allowed.clear()
+    authorizer.project_id = project_a
+    assert client.get(url).status_code == 404
+    assert client.get(url, params=params).json()["is_global"] is False
+    assert client.get(f"{url}/data", params=params).status_code == 200
+    assert client.get(f"{url}/versions", params=params).status_code == 200
+    assert client.get(f"{url}/versions/1", params=params).status_code == 200
+    assert client.get(url, params={"attachment_target_id": stream_id}).status_code == 422
+    authorizer.project_id = other_project
+    assert client.get(url, params=params).status_code == 404
+    assert client.put("/api/v1/control-bindings/by-key", json=binding).status_code == 404
+    authorizer.project_id = project_a
+    authorizer.target_namespace_key = "different"
+    assert client.get(url, params=params).status_code == 403
+    authorizer.target_namespace_key = "default"
+
+    authorizer.allowed.add(str(project_a))
+    assert client.get(url).status_code == 200
+    assert client.delete(url, params={"force": True}).status_code == 403
+    assert client.put("/api/v1/control-bindings/by-key", json=binding).status_code == 200
+    authorizer.allowed.update(project_ids)
+    assert client.delete(url).status_code == 409
+
+    # A stale upstream grant must not enable the Phase 2 path.
+    authorizer.rollout_enabled = False
+    assert client.get(url, params=params).status_code == 404
+    assert client.delete(url, params={"force": True}).status_code == 404
+    authorizer.rollout_enabled = True
+
+    deleted = client.delete(url, params={"force": True})
+    assert deleted.status_code == 200, deleted.text
+    assert client.get(url).status_code == 404
+    assert client.get(f"{url}/versions").status_code == 200
+    bindings = client.get("/api/v1/control-bindings", params=binding)
+    assert bindings.json()["bindings"] == []
 
 
 def test_project_creation_with_flag_off_does_not_fall_back_to_org_creation(
@@ -345,8 +404,9 @@ def test_init_agent_with_target_merges_direct_and_target_controls(
 
 
 def test_project_control_requires_an_eligible_project_grant(
-    client: TestClient, db_engine: Engine
+    client: TestClient, db_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES", "enabled")
     project_id = uuid.uuid4()
     agent_name = f"agent-{uuid.uuid4().hex[:12]}"
     control_id = _create_control(client)
@@ -364,15 +424,15 @@ def test_project_control_requires_an_eligible_project_grant(
 
     attach_request = {"control_id": control_id, "target_type": "env", "target_id": "prod"}
     attach_url = "/api/v1/control-bindings/by-key"
-    set_authorizer(RecordingAuthorizer(project_id=uuid.uuid4()))
+    set_authorizer(RecordingAuthorizer(project_id=uuid.uuid4(), rollout_enabled=True))
     assert client.put(attach_url, json=attach_request).status_code == 404
     assert _list_effective_via_get(client, agent_name) == []
 
-    set_authorizer(RecordingAuthorizer(project_id=project_id))
+    set_authorizer(RecordingAuthorizer(project_id=project_id, rollout_enabled=True))
     assert client.put(attach_url, json=attach_request).status_code == 200
-    assert _list_effective_via_get(
-        client, agent_name, target_type="env", target_id="prod"
-    ) == [control_id]
+    assert _list_effective_via_get(client, agent_name, target_type="env", target_id="prod") == [
+        control_id
+    ]
 
     set_authorizer(RecordingAuthorizer())
     assert _list_effective_via_get(client, agent_name, target_type="env", target_id="prod") == []
@@ -385,7 +445,7 @@ def test_project_control_requires_an_eligible_project_grant(
                 controls_projects.c.project_id == project_id,
             )
         )
-    set_authorizer(RecordingAuthorizer(project_id=project_id))
+    set_authorizer(RecordingAuthorizer(project_id=project_id, rollout_enabled=True))
     assert _list_effective_via_get(client, agent_name, target_type="env", target_id="prod") == []
 
 

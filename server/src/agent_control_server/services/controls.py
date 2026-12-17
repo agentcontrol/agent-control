@@ -188,13 +188,15 @@ class ControlService:
         *,
         namespace_key: str,
         for_update: bool = False,
+        include_project_controls: bool = False,
     ) -> Control:
         """Load any control row, including soft-deleted controls."""
         stmt = select(Control).where(
             Control.id == control_id,
             Control.namespace_key == namespace_key,
-            Control.is_global.is_(True),
         )
+        if not include_project_controls:
+            stmt = stmt.where(Control.is_global.is_(True))
         if for_update:
             stmt = stmt.with_for_update()
         result = await self._db.execute(stmt)
@@ -376,9 +378,14 @@ class ControlService:
         namespace_key: str,
         cursor: int | None,
         limit: int,
+        include_project_controls: bool = False,
     ) -> ControlVersionPage:
         """Return control versions newest-first with cursor pagination."""
-        await self.get_control_or_404(control_id, namespace_key=namespace_key)
+        await self.get_control_or_404(
+            control_id,
+            namespace_key=namespace_key,
+            include_project_controls=include_project_controls,
+        )
 
         total_result = await self._db.execute(
             select(func.count())
@@ -414,10 +421,19 @@ class ControlService:
         )
 
     async def get_version_or_404(
-        self, control_id: int, version_num: int, *, namespace_key: str
+        self,
+        control_id: int,
+        version_num: int,
+        *,
+        namespace_key: str,
+        include_project_controls: bool = False,
     ) -> ControlVersion:
         """Load a specific version row for a control."""
-        await self.get_control_or_404(control_id, namespace_key=namespace_key)
+        await self.get_control_or_404(
+            control_id,
+            namespace_key=namespace_key,
+            include_project_controls=include_project_controls,
+        )
 
         result = await self._db.execute(
             select(ControlVersion).where(
