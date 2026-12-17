@@ -194,19 +194,33 @@ def test_project_control_read_and_delete_require_the_stored_scope(
     assert bindings.json()["bindings"] == []
 
 
-def test_project_creation_with_flag_off_does_not_fall_back_to_org_creation(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("local_flag_enabled", [False, True], ids=["flag-off", "stale-grant"])
+def test_project_creation_requires_the_flag_on_both_services(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, local_flag_enabled: bool
 ) -> None:
-    monkeypatch.delenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES", raising=False)
-    authorizer = ProjectAuthoringAuthorizer(set())
+    # Given: Orbit can authorize project creation, but its grant lacks an enabled rollout.
+    if local_flag_enabled:
+        monkeypatch.setenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES", "enabled")
+    else:
+        monkeypatch.delenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES", raising=False)
+    project_id = str(uuid.uuid4())
+    authorizer = ProjectAuthoringAuthorizer({project_id})
+    authorizer.rollout_enabled = False
     set_authorizer(authorizer)
     data = canonicalize_control_payload(deepcopy(VALID_CONTROL_PAYLOAD))
+
+    # When: the caller asks to create a project control.
     response = client.put(
         "/api/v1/controls",
-        json={"name": "would-be-shared", "data": data, "project_ids": [str(uuid.uuid4())]},
+        json={"name": "would-be-shared", "data": data, "project_ids": [project_id]},
     )
-    assert response.status_code == 403
+
+    # Then: the request is denied without falling back to organization-level creation.
+    assert response.status_code == 403, response.text
+    assert response.json()["error_code"] == ErrorCode.AUTH_INSUFFICIENT_PRIVILEGES
     assert (Operation.CONTROLS_CREATE, None) not in authorizer.calls
+    project_create = (Operation.PROJECT_CONTROLS_CREATE, {"project_ids": [project_id]})
+    assert (project_create in authorizer.calls) == local_flag_enabled
 
 
 def _create_shared_control(client: TestClient, *, name: str, project_ids: list[str]) -> int:
@@ -216,6 +230,29 @@ def _create_shared_control(client: TestClient, *, name: str, project_ids: list[s
     )
     assert response.status_code == 200, response.text
     return int(response.json()["control_id"])
+
+
+@pytest.mark.parametrize("local_flag_enabled", [False, True], ids=["flag-off", "stale-grant"])
+def test_project_sharing_requires_the_flag_on_both_services(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, local_flag_enabled: bool
+) -> None:
+    # Given: a shared control created while both services had the feature enabled.
+    monkeypatch.setenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES", "enabled")
+    project_id = str(uuid.uuid4())
+    authorizer = ProjectAuthoringAuthorizer({project_id})
+    set_authorizer(authorizer)
+    control_id = _create_shared_control(client, name="shared", project_ids=[project_id])
+    if local_flag_enabled:
+        authorizer.rollout_enabled = False
+    else:
+        monkeypatch.delenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES")
+
+    # When: the caller opens the sharing settings after the rollout state changes.
+    response = client.get(f"/api/v1/controls/{control_id}/projects")
+
+    # Then: sharing is unavailable even though the caller can manage the project.
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"] == "Project sharing is unavailable."
 
 
 def test_sharing_requires_changed_projects_and_blocks_disabled_bindings(
@@ -290,6 +327,62 @@ def test_stream_catalog_filters_scope_before_count_and_pagination(
     scoped_page = client.get("/api/v1/controls", params=params).json()
     assert [row["id"] for row in scoped_page["controls"]] == [eligible_id]
     assert scoped_page["pagination"]["total"] == 1
+
+
+@pytest.mark.parametrize(
+    ("include_target", "status", "detail"),
+    [
+        (False, 422, "A stream target is required for the eligible control catalog."),
+        (True, 403, "The authorization provider did not resolve the stream project."),
+    ],
+    ids=["missing-target", "missing-project-grant"],
+)
+def test_eligible_stream_catalog_requires_a_resolved_project(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    include_target: bool,
+    status: int,
+    detail: str,
+) -> None:
+    # Given: rollout is enabled, but the authorizer has no project for the target.
+    monkeypatch.setenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES", "enabled")
+    set_authorizer(ProjectAuthoringAuthorizer(set()))
+    params = {"eligible_for_target": "true"}
+    if include_target:
+        params.update(attachment_target_type="log_stream", attachment_target_id=str(uuid.uuid4()))
+
+    # When: the caller requests the eligible stream catalog.
+    response = client.get("/api/v1/controls", params=params)
+
+    # Then: an incomplete stream context returns an error.
+    assert response.status_code == status, response.text
+    assert response.json()["detail"] == detail
+
+
+def test_stale_stream_grant_does_not_expose_org_catalog(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given: the caller can access a stream, but its grant has the rollout disabled.
+    monkeypatch.setenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES", "enabled")
+    authorizer = ProjectAuthoringAuthorizer(set())
+    authorizer.project_id = uuid.uuid4()
+    authorizer.rollout_enabled = False
+    authorizer.can_read_org = False
+    set_authorizer(authorizer)
+
+    # When: the caller requests controls eligible for that stream.
+    response = client.get(
+        "/api/v1/controls",
+        params={
+            "eligible_for_target": "true",
+            "attachment_target_type": "log_stream",
+            "attachment_target_id": str(uuid.uuid4()),
+        },
+    )
+
+    # Then: the fallback still requires organization-level read permission.
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"] == "Organization control read denied."
 
 
 def _agent_payload(
