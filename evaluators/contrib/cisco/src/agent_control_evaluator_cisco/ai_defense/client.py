@@ -5,6 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from agent_control_models.cisco_ai_defense import REGION_BASE_URLS as REGION_BASE_URLS
+from agent_control_models.cisco_ai_defense import build_endpoint as build_endpoint
+
 try:
     import httpx
 
@@ -12,19 +15,6 @@ try:
 except ImportError:  # Narrow to import error only
     httpx = None  # type: ignore
     AI_DEFENSE_HTTPX_AVAILABLE = False
-
-
-# Regions from ai_defense_api.json "servers" section
-REGION_BASE_URLS: dict[str, str] = {
-    "us": "https://us.api.inspect.aidefense.security.cisco.com",
-    "ap": "https://ap.api.inspect.aidefense.security.cisco.com",
-    "eu": "https://eu.api.inspect.aidefense.security.cisco.com",
-}
-
-
-def build_endpoint(base_url: str) -> str:
-    base = base_url.rstrip("/")
-    return f"{base}/api/v1/inspect/chat"
 
 
 @dataclass
@@ -77,7 +67,9 @@ class AIDefenseClient:
         if inspect_config is not None:
             payload["config"] = inspect_config
 
-        resp = await client.post(self.endpoint_url, json=payload, headers=req_headers)
+        resp = await client.post(
+            self.endpoint_url, json=payload, headers=req_headers, follow_redirects=False
+        )
         resp.raise_for_status()
         data = resp.json()
         if not isinstance(data, dict):

@@ -467,8 +467,8 @@ async def _validate_control_definition(
 ) -> None:
     """Validate evaluator config for definitions referencing known global evaluators.
 
-    Agent-scoped evaluators must exist on the referenced agent. Builtin and external
-    names that are not loaded in this process are accepted without config checks.
+    Agent-scoped evaluators must exist on the referenced agent. The control model
+    validates Cisco AI Defense even when its optional evaluator is unavailable.
     """
     available_evaluators = list_evaluators()
     agent_data_by_name: dict[str, AgentData] = {}
@@ -797,6 +797,7 @@ async def clone_and_bind_control(
         namespace_key=namespace_key,
         for_update=True,
     )
+    _parse_stored_control_data(source.data, control_name=source.name, control_id=source.id)
     clone_name = await _resolve_clone_name(
         control_service,
         namespace_key=namespace_key,

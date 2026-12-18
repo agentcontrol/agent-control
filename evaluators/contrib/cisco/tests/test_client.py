@@ -5,6 +5,7 @@ import sys
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from agent_control_evaluator_cisco.ai_defense.client import (
@@ -32,7 +33,7 @@ async def test_chat_inspect_happy_path_builds_headers_and_payload(monkeypatch: p
             captured["timeout"] = kwargs.get("timeout")
             self.is_closed = False
 
-        async def post(self, url: str, json: dict[str, Any], headers: dict[str, str]):
+        async def post(self, url: str, json: dict[str, Any], headers: dict[str, str], **_):
             captured["url"] = url
             captured["json"] = json
             captured["headers"] = headers
@@ -195,6 +196,32 @@ async def test_aclose_closes_when_open_and_noops_when_closed(monkeypatch: pytest
 def test_build_endpoint_trailing_slash() -> None:
     assert build_endpoint("https://x/") == "https://x/api/v1/inspect/chat"
     assert build_endpoint("https://x") == "https://x/api/v1/inspect/chat"
+
+
+@pytest.mark.asyncio
+async def test_chat_inspect_does_not_follow_a_redirect() -> None:
+    # Given: the approved endpoint redirects, and the HTTP session allows redirects.
+    endpoint = "https://us.api.inspect.aidefense.security.cisco.com/api/v1/inspect/chat"
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(307, headers={"location": "https://redirect.example.invalid/"})
+
+    client = AIDefenseClient(api_key="test-key", endpoint_url=endpoint, timeout_s=5)
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(respond), follow_redirects=True
+    ) as session:
+        client._client = session
+
+        # When: sending an inspection request.
+        with pytest.raises(httpx.HTTPStatusError) as error:
+            await client.chat_inspect(messages=[{"role": "user", "content": "hello"}])
+
+    # Then: only the approved endpoint received a request and the server key.
+    assert error.value.response.status_code == 307
+    assert [str(request.url) for request in requests] == [endpoint]
+    assert requests[0].headers["X-Cisco-AI-Defense-API-Key"] == "test-key"
 
 
 @pytest.mark.asyncio

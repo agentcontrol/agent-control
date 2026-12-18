@@ -107,6 +107,20 @@ def test_runtime_legacy_leaf_payload_is_canonicalized() -> None:
     assert dumped["condition"]["evaluator"]["name"] == "regex"
 
 
+def test_runtime_rejects_stored_cisco_config_with_an_unapproved_url() -> None:
+    # Given: a legacy stored definition that uses an unsupported Cisco AI Defense URL.
+    payload = {
+        "execution": "server",
+        "scope": {"step_types": ["llm"], "stages": ["pre"]},
+        "condition": _leaf("input", "cisco.ai_defense", {"api_url": "http://example.invalid/"}),
+        "action": {"decision": "deny"},
+    }
+
+    # When: loading the definition for evaluation.
+    with pytest.raises(ValidationError, match="official Cisco AI Defense regional"):
+        ControlDefinitionRuntime.model_validate(payload)
+
+
 def test_mixed_legacy_and_condition_fields_are_rejected() -> None:
     # Given: a payload that mixes canonical condition and legacy flat fields
     payload = {

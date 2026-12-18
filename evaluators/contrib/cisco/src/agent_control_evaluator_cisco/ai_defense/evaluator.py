@@ -11,8 +11,9 @@ from agent_control_evaluators import (
     register_evaluator,
 )
 from agent_control_models import EvaluatorResult
+from agent_control_models.cisco_ai_defense import CISCO_AI_DEFENSE_EVALUATOR
 
-from .client import AI_DEFENSE_HTTPX_AVAILABLE, REGION_BASE_URLS, AIDefenseClient, build_endpoint
+from .client import AI_DEFENSE_HTTPX_AVAILABLE, AIDefenseClient
 from .config import CiscoAIDefenseConfig
 
 
@@ -25,15 +26,6 @@ def _resolve_package_version() -> str:
 
 
 _PACKAGE_VERSION = _resolve_package_version()
-
-
-def _load_api_key(env_name: str) -> str:
-    key = os.getenv(env_name)
-    if not key:
-        raise RuntimeError(
-            f"Missing Cisco AI Defense API key in env '{env_name}'. Set it on the server."
-        )
-    return key
 
 
 def _build_messages(
@@ -110,7 +102,7 @@ class CiscoAIDefenseEvaluator(Evaluator[CiscoAIDefenseConfig]):
     """
 
     metadata = EvaluatorMetadata(
-        name="cisco.ai_defense",
+        name=CISCO_AI_DEFENSE_EVALUATOR,
         version=_PACKAGE_VERSION,
         description="Cisco AI Defense Chat Inspection integration",
         requires_api_key=True,
@@ -127,29 +119,15 @@ class CiscoAIDefenseEvaluator(Evaluator[CiscoAIDefenseConfig]):
     def __init__(self, config: CiscoAIDefenseConfig) -> None:
         self.config = config
 
-        # Validate and resolve configuration eagerly to avoid per-call work.
-        # API key
-        try:
-            api_key = _load_api_key(self.config.api_key_env)
-        except RuntimeError as e:
-            # Fail fast during construction so misconfiguration is caught early.
-            raise ValueError(str(e)) from e
-
-        # Endpoint
-        if self.config.api_url:
-            endpoint_url = self.config.api_url
-        else:
-            base_url = REGION_BASE_URLS.get(self.config.region or "us", REGION_BASE_URLS["us"])
-            endpoint_url = build_endpoint(base_url)
-
-        # Timeout
-        timeout_s = float(self.config.timeout_ms) / 1000.0
+        api_key = os.getenv("AI_DEFENSE_API_KEY")
+        if not api_key:
+            raise ValueError("Set AI_DEFENSE_API_KEY on the server to use Cisco AI Defense.")
 
         # Create a single client instance for reuse.
         self._client: AIDefenseClient = AIDefenseClient(
             api_key=api_key,
-            endpoint_url=endpoint_url,
-            timeout_s=timeout_s,
+            endpoint_url=config.endpoint_url,
+            timeout_s=config.timeout_ms / 1000.0,
         )
 
     async def evaluate(self, data: Any) -> EvaluatorResult:  # noqa: D401
@@ -211,11 +189,11 @@ class CiscoAIDefenseEvaluator(Evaluator[CiscoAIDefenseConfig]):
         except Exception as e:  # noqa: BLE001
             fallback = self.config.on_error
             matched = fallback == "deny"
-            error_detail = str(e)
+            error_detail = "Cisco AI Defense inspection request failed"
             return EvaluatorResult(
                 matched=matched,
                 confidence=0.0,
-                message=f"Cisco AI Defense evaluation error: {error_detail}",
+                message=error_detail,
                 metadata={
                     "error": error_detail,
                     "error_type": type(e).__name__,

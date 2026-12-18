@@ -36,7 +36,7 @@ To run the server with this evaluator enabled, see `examples/cisco_ai_defense/RE
 
 ## Configuration
 
-Set the `AI_DEFENSE_API_KEY` environment variable:
+Set `AI_DEFENSE_API_KEY` in the process that runs the evaluator:
 
 ```bash
 export AI_DEFENSE_API_KEY="<your_key>"
@@ -44,9 +44,8 @@ export AI_DEFENSE_API_KEY="<your_key>"
 
 Evaluator config fields (all optional unless stated):
 
-- `api_key_env: str = "AI_DEFENSE_API_KEY"`
 - `region: "us" | "ap" | "eu" | None = "us"` (ignored if `api_url` set)
-- `api_url: str | None = None` (full endpoint override; e.g., `https://us.../api/v1/inspect/chat`)
+- `api_url: str | None = None` (an exact regional HTTPS URL listed below, with `/api/v1/inspect/chat` appended)
 - `timeout_ms: int = 15000`
 - `on_error: "allow" | "deny" = "allow"` (fail-open or fail-closed on transport/response errors)
 - `payload_field: "input" | "output" | None = None`
@@ -56,6 +55,11 @@ Evaluator config fields (all optional unless stated):
 - `metadata: dict[str, Any] | None = None` (forwarded to API per OpenAPI spec)
 - `inspect_config: dict[str, Any] | None = None` (forwarded to API per OpenAPI spec)
 - `include_raw_response: bool = false` (when true, includes the full provider response under `metadata.raw`)
+
+Before upgrading, remove `api_key_env` from existing control definitions, even if it is set to
+`AI_DEFENSE_API_KEY`. Replace custom `api_url` values with a supported `region` or one of the
+documented Chat Inspection endpoints. Update affected templates as well. Agent Control rejects
+legacy configurations with those settings until their control data is updated.
 
 ## Available Evaluators
 
@@ -84,7 +88,6 @@ Example using `messages_strategy: "history"` (for inputs that already have a `me
     "evaluator": {
       "name": "cisco.ai_defense",
       "config": {
-        "api_key_env": "AI_DEFENSE_API_KEY",
         "region": "us",
         "timeout_ms": 15000,
         "on_error": "allow",
@@ -108,7 +111,6 @@ Example using `messages_strategy: "history"` (for inputs that already have a `me
     "evaluator": {
       "name": "cisco.ai_defense",
       "config": {
-        "api_key_env": "AI_DEFENSE_API_KEY",
         "region": "us",
         "timeout_ms": 15000,
         "on_error": "allow",
@@ -159,7 +161,6 @@ asyncio.run(main())
 
 - Auth header: `X-Cisco-AI-Defense-API-Key: <AI_DEFENSE_API_KEY>`
 - Regions and endpoint path follow the Cisco AI Defense API spec
-- For custom deployments, set `api_url` to the full Chat Inspection endpoint.
 - The evaluator validates the API key at construction and raises if missing.
 - `is_available()` returns false if `httpx` is not installed; discovery will skip registration.
 - `messages_strategy: "history"` forwards the full message array when present; consider `messages_strategy: "single"` if payload size is a concern.
