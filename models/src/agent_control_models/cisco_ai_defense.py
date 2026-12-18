@@ -3,11 +3,12 @@
 from types import MappingProxyType
 from typing import Any, Literal
 
-from pydantic import ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, ValidationError, field_validator
 
 from .base import BaseModel
 
 CISCO_AI_DEFENSE_EVALUATOR = "cisco.ai_defense"
+CISCO_AI_DEFENSE_API_KEY_ENV = "AI_DEFENSE_API_KEY"
 
 # Regional servers from the Cisco AI Defense Chat Inspection API reference.
 REGION_BASE_URLS = MappingProxyType(
@@ -54,3 +55,14 @@ class CiscoAIDefenseConfig(BaseModel):
     @property
     def endpoint_url(self) -> str:
         return self.api_url or build_endpoint(REGION_BASE_URLS[self.region or "us"])
+
+
+def validate_runtime_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Validate a stored config, tolerating its former fixed credential setting."""
+    if config.get("api_key_env") == CISCO_AI_DEFENSE_API_KEY_ENV:
+        config = {name: value for name, value in config.items() if name != "api_key_env"}
+    try:
+        CiscoAIDefenseConfig.model_validate(config)
+    except ValidationError:
+        raise ValueError("Invalid Cisco AI Defense control configuration.") from None
+    return config

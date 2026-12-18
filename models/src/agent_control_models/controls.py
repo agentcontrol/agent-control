@@ -201,7 +201,7 @@ class EvaluatorSpec(BaseModel):
         return normalized
 
     @model_validator(mode="after")
-    def validate_evaluator_config(self) -> Self:
+    def validate_evaluator_config(self, info: ValidationInfo) -> Self:
         """Validate Cisco AI Defense and registered evaluators against their schemas.
 
         Agent-scoped evaluators (format: agent:evaluator) are validated in the
@@ -213,7 +213,8 @@ class EvaluatorSpec(BaseModel):
 
         # Enforce credential and destination restrictions even without the runtime plugin.
         if self.name == CISCO_AI_DEFENSE_EVALUATOR:
-            CiscoAIDefenseConfig.model_validate(self.config)
+            if not (info.context and info.context.get("defer_cisco_ai_defense_config")):
+                CiscoAIDefenseConfig.model_validate(self.config)
             return self
 
         # Built-in evaluators: validate config against evaluator's config_model

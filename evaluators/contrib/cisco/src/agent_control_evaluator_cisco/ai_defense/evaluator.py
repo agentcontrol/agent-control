@@ -11,7 +11,10 @@ from agent_control_evaluators import (
     register_evaluator,
 )
 from agent_control_models import EvaluatorResult
-from agent_control_models.cisco_ai_defense import CISCO_AI_DEFENSE_EVALUATOR
+from agent_control_models.cisco_ai_defense import (
+    CISCO_AI_DEFENSE_API_KEY_ENV,
+    CISCO_AI_DEFENSE_EVALUATOR,
+)
 
 from .client import AI_DEFENSE_HTTPX_AVAILABLE, AIDefenseClient
 from .config import CiscoAIDefenseConfig
@@ -119,9 +122,11 @@ class CiscoAIDefenseEvaluator(Evaluator[CiscoAIDefenseConfig]):
     def __init__(self, config: CiscoAIDefenseConfig) -> None:
         self.config = config
 
-        api_key = os.getenv("AI_DEFENSE_API_KEY")
+        api_key = os.getenv(CISCO_AI_DEFENSE_API_KEY_ENV)
         if not api_key:
-            raise ValueError("Set AI_DEFENSE_API_KEY on the server to use Cisco AI Defense.")
+            raise ValueError(
+                f"Set {CISCO_AI_DEFENSE_API_KEY_ENV} on the server to use Cisco AI Defense."
+            )
 
         # Create a single client instance for reuse.
         self._client: AIDefenseClient = AIDefenseClient(

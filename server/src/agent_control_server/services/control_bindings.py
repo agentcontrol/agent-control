@@ -11,15 +11,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import cast
 
-from agent_control_models.controls import ControlDefinitionRuntime
 from agent_control_models.errors import ErrorCode
-from pydantic import ValidationError
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..errors import BadRequestError, ConflictError, NotFoundError
 from ..models import Control, ControlBinding
+from .control_definitions import parse_runtime_control_definition_or_api_error
 from .evaluator_utils import parse_evaluator_ref_full
 
 
@@ -391,7 +390,24 @@ class ControlBindingsService:
             )
 
         _, control_name, control_data = row
-        agent_scoped_refs = _agent_scoped_evaluators(control_data)
+        # Draft templates have no rendered definition yet and remain attachable.
+        if (
+            isinstance(control_data, dict)
+            and control_data.get("template") is not None
+            and control_data.get("condition") is None
+        ):
+            return
+        definition = parse_runtime_control_definition_or_api_error(
+            control_data,
+            detail=f"Control '{control_name}' has corrupted data",
+            resource_id=str(control_id),
+            hint=f"Update the control data using PUT /api/v1/controls/{control_id}/data.",
+        )
+        agent_scoped_refs = {
+            evaluator.name
+            for _, evaluator in definition.iter_condition_leaf_parts()
+            if parse_evaluator_ref_full(evaluator.name).type == "agent"
+        }
         if agent_scoped_refs:
             raise BadRequestError(
                 error_code=ErrorCode.CONTROL_BINDING_INCOMPATIBLE,
@@ -406,26 +422,3 @@ class ControlBindingsService:
                     "specific agent that registered the evaluator."
                 ),
             )
-
-
-def _agent_scoped_evaluators(control_data: object) -> set[str]:
-    """Return the set of agent-scoped evaluator references in a control.
-
-    Returns an empty set for unrendered template controls (no condition
-    tree yet) and for any control whose stored data fails to parse —
-    parse-failure validation is the responsibility of control creation,
-    not target binding.
-    """
-    if not isinstance(control_data, dict):
-        return set()
-    if control_data.get("template") is not None and control_data.get("condition") is None:
-        return set()
-    try:
-        definition = ControlDefinitionRuntime.model_validate(control_data)
-    except ValidationError:
-        return set()
-    refs: set[str] = set()
-    for _, evaluator_cfg in definition.iter_condition_leaf_parts():
-        if parse_evaluator_ref_full(evaluator_cfg.name).type == "agent":
-            refs.add(evaluator_cfg.name)
-    return refs

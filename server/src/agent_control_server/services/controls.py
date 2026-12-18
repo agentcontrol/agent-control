@@ -1123,10 +1123,14 @@ def parse_runtime_controls(
     """Parse stored controls into the runtime form used by the evaluation engine.
 
     Unrendered template controls are skipped (they have no condition to
-    evaluate). All other controls are validated; corrupted data raises
-    ``APIValidationError`` so the caller can surface a useful error.
+    evaluate). Cisco AI Defense config is checked by the engine only if the
+    evaluator runs, so stale configs do not stop unrelated controls from running.
+    Other corrupted data raises ``APIValidationError``.
     """
-    context = {"allow_invalid_step_name_regex": True} if allow_invalid_step_name_regex else None
+    context = {
+        "allow_invalid_step_name_regex": allow_invalid_step_name_regex,
+        "defer_cisco_ai_defense_config": True,
+    }
     runtime_controls: list[RuntimeControl] = []
     for control in controls:
         if _is_unrendered_template_payload(control.data):

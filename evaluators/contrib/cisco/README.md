@@ -56,10 +56,24 @@ Evaluator config fields (all optional unless stated):
 - `inspect_config: dict[str, Any] | None = None` (forwarded to API per OpenAPI spec)
 - `include_raw_response: bool = false` (when true, includes the full provider response under `metadata.raw`)
 
-Before upgrading, remove `api_key_env` from existing control definitions, even if it is set to
-`AI_DEFENSE_API_KEY`. Replace custom `api_url` values with a supported `region` or one of the
-documented Chat Inspection endpoints. Update affected templates as well. Agent Control rejects
-legacy configurations with those settings until their control data is updated.
+### Upgrade existing controls
+
+1. On the existing deployment, page through `GET /api/v1/controls` in each namespace and read each
+   control with `GET /api/v1/controls/{id}/data`. Record the IDs of controls with `cisco.ai_defense`
+   evaluator configs in their condition trees or template definitions.
+2. Use `PUT /api/v1/controls/{id}/data` to remove `api_key_env` from each affected definition.
+   Replace custom `api_url` values with a supported `region` or a documented Chat Inspection URL.
+   For template-backed controls, update `template.definition_template` and remove any parameter
+   and value used only by the deleted field. Review any former credential setting other than
+   `AI_DEFENSE_API_KEY` before enabling the migrated control.
+3. Upgrade the server and optional evaluator together. Confirm that `AI_DEFENSE_API_KEY` is set
+   in the evaluator process, then smoke-test a benign request and a known deny case on an agent
+   that also has an unrelated control.
+
+During server-side evaluation, a stored `api_key_env: AI_DEFENSE_API_KEY` is ignored for
+compatibility. New writes and attachments still require a corrected definition. If another legacy
+credential selection or unsupported URL is still stored, only an applicable Cisco evaluation
+reports a configuration error. An applicable deny control fails closed.
 
 ## Available Evaluators
 
