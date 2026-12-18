@@ -14,10 +14,8 @@ This package publishes to npm as `agent-control`.
 ## One-time setup
 
 1. Ensure npm ownership for `agent-control` is configured.
-2. Add repository secret `NPM_TOKEN` with publish permission.
-3. Ensure workflow `.github/workflows/release-sdk-ts.yml` has:
-   - `contents: write` for release commit/tag
-   - `id-token: write` for npm provenance
+2. Protect the GitHub `release` environment with required reviewers and allow deployments only from `main`.
+3. Configure [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) for `agentcontrol/agent-control`, workflow `release-sdk-ts.yml`, and environment `release`. Enable direct publishing.
 
 ## Pre-release checks
 
@@ -40,18 +38,16 @@ Run from `sdks/typescript`:
 pnpm run release:dry-run
 ```
 
-This previews the next semantic version and release notes without publishing.
+This previews the next semantic version and release notes without publishing. The npm plugin still verifies authentication, so use the GitHub Actions preview to exercise Trusted Publishing.
 
 ## GitHub Actions release flow
 
 Workflow: `.github/workflows/release-sdk-ts.yml`
 
-- Manual preview: `workflow_dispatch` with `dry_run=true`.
-- Manual publish: `workflow_dispatch` with `dry_run=false` from `main`.
+Dispatch from `main`. Both modes require approval in the `release` environment.
 
-Release job performs:
-- `make sdk-ts-release-check`
-- `semantic-release` (updates `package.json` + `CHANGELOG.md`, creates Git tag/release, publishes to npm)
+- Set `dry_run=true` to run semantic-release with the locked npm plugin and the same npm CLI as the publish job. The preview runs the plugin's verification hook and skips package preparation and publishing.
+- Set `dry_run=false` to update `package.json` and `CHANGELOG.md`, create the Git tag and release, and publish to npm.
 
 ## Post-publish verification
 
