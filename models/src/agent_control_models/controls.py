@@ -14,6 +14,7 @@ from pydantic import ConfigDict, Field, ValidationInfo, field_validator, model_v
 from .actions import ActionDecision, normalize_action, validate_action
 from .agent import JSONValue
 from .base import BaseModel
+from .cisco_ai_defense import CISCO_AI_DEFENSE_EVALUATOR, CiscoAIDefenseConfig
 
 
 class ControlSelector(BaseModel):
@@ -200,14 +201,20 @@ class EvaluatorSpec(BaseModel):
         return normalized
 
     @model_validator(mode="after")
-    def validate_evaluator_config(self) -> Self:
-        """Validate config against evaluator's schema if evaluator is registered.
+    def validate_evaluator_config(self, info: ValidationInfo) -> Self:
+        """Validate Cisco AI Defense and registered evaluators against their schemas.
 
         Agent-scoped evaluators (format: agent:evaluator) are validated in the
         endpoint where we have database access to look up the agent's schema.
         """
         # Agent-scoped evaluators: defer validation to endpoint (needs DB access)
         if ":" in self.name:
+            return self
+
+        # Enforce credential and destination restrictions even without the runtime plugin.
+        if self.name == CISCO_AI_DEFENSE_EVALUATOR:
+            if not (info.context and info.context.get("defer_cisco_ai_defense_config")):
+                CiscoAIDefenseConfig.model_validate(self.config)
             return self
 
         # Built-in evaluators: validate config against evaluator's config_model

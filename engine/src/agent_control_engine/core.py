@@ -24,6 +24,10 @@ from agent_control_models import (
     EvaluatorResult,
     JSONObject,
 )
+from agent_control_models.cisco_ai_defense import (
+    CISCO_AI_DEFENSE_EVALUATOR,
+    validate_runtime_config,
+)
 
 from .selectors import select_data
 
@@ -318,6 +322,9 @@ class ControlEngine:
 
         try:
             async with semaphore:
+                if evaluator_spec.name == CISCO_AI_DEFENSE_EVALUATOR:
+                    config = validate_runtime_config(evaluator_spec.config)
+                    evaluator_spec = evaluator_spec.model_copy(update={"config": config})
                 evaluator = get_evaluator_instance(evaluator_spec)
                 timeout = evaluator.get_timeout_seconds()
                 if timeout <= 0:

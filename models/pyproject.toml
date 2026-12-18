@@ -1,6 +1,6 @@
 [project]
 name = "agent-control-models"
-version = "8.17.2"
+version = "8.17.3"
 description = "Shared data models for Agent Control server and SDK"
 requires-python = ">=3.12"
 dependencies = [

@@ -389,6 +389,41 @@ async def test_cached_context_evaluator_handles_concurrent_steps_without_retaini
     }
 
 
+@pytest.mark.asyncio
+async def test_engine_passes_only_validated_config_to_cisco_evaluator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: a stored Cisco config with the former explicit default.
+    item = make_control(1, "cisco", "test-allow", action="observe")
+    stored_config = {"api_key_env": "AI_DEFENSE_API_KEY", "region": "us"}
+    payload = item.control.model_dump(mode="json", exclude_none=True)
+    payload["condition"]["evaluator"] = {"name": "cisco.ai_defense", "config": stored_config}
+    item.control = ControlDefinition.model_validate(
+        payload,
+        context={"defer_cisco_ai_defense_config": True},
+    )
+    configured: list[dict[str, Any]] = []
+
+    def make_evaluator(spec: EvaluatorSpec) -> AllowEvaluator:
+        configured.append(spec.config)
+        return AllowEvaluator.from_dict({})
+
+    monkeypatch.setattr("agent_control_engine.core.get_evaluator_instance", make_evaluator)
+
+    # When: the control is evaluated.
+    result = await ControlEngine([item]).process(
+        EvaluationRequest(
+            agent_name="cisco-test-agent",
+            step=Step(type="llm", name="test-step", input="benign input"),
+            stage="pre",
+        )
+    )
+
+    # Then: the factory sees the validated config without the former credential field.
+    assert result.is_safe and not result.errors
+    assert configured == [{"region": "us"}]
+
+
 # =============================================================================
 # Test: Parallel Execution
 # =============================================================================

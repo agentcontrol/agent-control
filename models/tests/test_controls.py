@@ -7,6 +7,7 @@ from agent_control_models import (
     ControlDefinition,
     ControlDefinitionRuntime,
 )
+from agent_control_models.cisco_ai_defense import CiscoAIDefenseConfig, validate_runtime_config
 from agent_control_models.controls import ControlDefinitionBase
 from pydantic import ValidationError
 
@@ -105,6 +106,63 @@ def test_runtime_legacy_leaf_payload_is_canonicalized() -> None:
     assert "evaluator" not in dumped
     assert dumped["condition"]["selector"]["path"] == "input"
     assert dumped["condition"]["evaluator"]["name"] == "regex"
+
+
+def test_runtime_rejects_stored_cisco_config_with_an_unapproved_url() -> None:
+    # Given: a legacy stored definition that uses an unsupported Cisco AI Defense URL.
+    payload = {
+        "execution": "server",
+        "scope": {"step_types": ["llm"], "stages": ["pre"]},
+        "condition": _leaf("input", "cisco.ai_defense", {"api_url": "http://example.invalid/"}),
+        "action": {"decision": "deny"},
+    }
+
+    # When: loading the definition for evaluation.
+    with pytest.raises(ValidationError, match="official Cisco AI Defense regional"):
+        ControlDefinitionRuntime.model_validate(payload)
+
+
+def test_control_accepts_an_approved_cisco_inspection_url() -> None:
+    # Given: a valid, explicit Cisco regional endpoint.
+    endpoint = "https://eu.api.inspect.aidefense.security.cisco.com/api/v1/inspect/chat"
+    payload = {
+        "execution": "server",
+        "scope": {"step_types": ["llm"], "stages": ["pre"]},
+        "condition": _leaf("input", "cisco.ai_defense", {"api_url": endpoint}),
+        "action": {"decision": "deny"},
+    }
+
+    # When: validating the control definition.
+    control = ControlDefinition.model_validate(payload)
+
+    # Then: runtime config resolves to the requested regional endpoint.
+    _, spec = next(control.iter_condition_leaf_parts())
+    assert CiscoAIDefenseConfig.model_validate(spec.config).endpoint_url == endpoint
+
+
+@pytest.mark.parametrize("legacy", [{}, {"api_key_env": "AI_DEFENSE_API_KEY"}])
+def test_runtime_cisco_config_resolves_the_fixed_setting(legacy: dict[str, str]) -> None:
+    # Given: a stored config with or without the former explicit default.
+    stored = {"region": "eu", **legacy}
+
+    # When: preparing the config for execution.
+    prepared = validate_runtime_config(stored)
+
+    # Then: runtime resolves only the region and leaves the stored config intact.
+    assert prepared == {"region": "eu"}
+    assert stored == {"region": "eu", **legacy}
+
+
+def test_runtime_cisco_config_rejects_an_unrelated_credential_setting() -> None:
+    # Given: a config that names an unrelated server setting.
+    stored = {"api_key_env": "an-unrelated-setting"}
+
+    # When: preparing the config for execution.
+    with pytest.raises(ValueError, match="Invalid Cisco AI Defense control configuration") as exc:
+        validate_runtime_config(stored)
+
+    # Then: the error does not contain the stored value.
+    assert stored["api_key_env"] not in str(exc.value)
 
 
 def test_mixed_legacy_and_condition_fields_are_rejected() -> None:

@@ -8,7 +8,7 @@ Env:
   AGENT_CONTROL_URL      - server base URL (e.g., http://localhost:8000)
   AGENT_CONTROL_API_KEY  - server API key (sent as X-API-Key)
   AGENT_NAME             - agent name to attach controls to (default: ai-defense-demo)
-  AI_DEFENSE_API_URL     - optional override endpoint for evaluator config
+  AI_DEFENSE_API_URL     - optional official Cisco AI Defense Chat Inspection endpoint
   AI_DEFENSE_TIMEOUT_S   - optional timeout for evaluator config (default 15)
 """
 
@@ -99,7 +99,6 @@ async def main() -> int:
 
         # Build evaluator config shared parts
         base_config: dict[str, Any] = {
-            "api_key_env": "AI_DEFENSE_API_KEY",
             "timeout_ms": int(timeout_s * 1000),
         }
         if api_url:

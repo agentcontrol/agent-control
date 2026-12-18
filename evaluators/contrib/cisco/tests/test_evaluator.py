@@ -87,7 +87,7 @@ def test_missing_api_key_raises_on_init(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.delenv("AI_DEFENSE_API_KEY", raising=False)
 
     cfg = CiscoAIDefenseConfig()
-    with pytest.raises(ValueError, match="Missing Cisco AI Defense API key"):
+    with pytest.raises(ValueError, match="Set AI_DEFENSE_API_KEY on the server"):
         CiscoAIDefenseEvaluator(cfg)
 
 
@@ -148,10 +148,35 @@ async def test_api_url_override_used(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(AIDefenseClient, "chat_inspect", capture, raising=True)
 
-    cfg = CiscoAIDefenseConfig(api_url="https://example.com/custom/chat")
+    endpoint = "https://eu.api.inspect.aidefense.security.cisco.com/api/v1/inspect/chat"
+    cfg = CiscoAIDefenseConfig(api_url=endpoint)
     ev = CiscoAIDefenseEvaluator(cfg)
     _ = await ev.evaluate("text")
-    assert captured["endpoint_url"] == "https://example.com/custom/chat"
+    assert captured["endpoint_url"] == endpoint
+
+
+@pytest.mark.parametrize(
+    ("config", "field"),
+    [
+        ({"api_key_env": "AI_DEFENSE_API_KEY"}, "api_key_env"),
+        ({"api_url": "https://example.invalid/api/v1/inspect/chat"}, "api_url"),
+    ],
+)
+def test_evaluator_rejects_legacy_credential_and_endpoint_overrides(
+    config: dict[str, str], field: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given: a stored config and a guard to detect any client construction.
+    def unexpected_client(**_: object) -> None:
+        pytest.fail("Rejected config created an HTTP client")
+
+    monkeypatch.setattr(cisco_evaluator_module, "AIDefenseClient", unexpected_client)
+
+    # When: the evaluator is constructed from the stored config.
+    with pytest.raises(ValidationError) as error:
+        CiscoAIDefenseEvaluator.from_dict(config)
+
+    # Then: the invalid field is rejected before using a client.
+    assert error.value.errors()[0]["loc"] == (field,)
 
 
 @pytest.mark.asyncio
@@ -165,7 +190,8 @@ async def test_on_error_allow_fail_open_sets_error_field(monkeypatch: pytest.Mon
     ev = CiscoAIDefenseEvaluator(cfg)
     res = await ev.evaluate("anything")
     assert res.matched is False
-    assert res.error == "network down"
+    assert res.error == "Cisco AI Defense inspection request failed"
+    assert "network down" not in res.model_dump_json()
     assert res.metadata and res.metadata.get("fallback_action") == "allow"
 
 

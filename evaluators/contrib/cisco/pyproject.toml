@@ -8,7 +8,7 @@ license = { text = "Apache-2.0" }
 authors = [{ name = "Cisco AI Defense Team" }]
 dependencies = [
     "agent-control-evaluators>=7.5.0",
-    "agent-control-models>=7.5.0",
+    "agent-control-models>=8.17.3",
     "httpx>=0.24.0",
 ]
 
