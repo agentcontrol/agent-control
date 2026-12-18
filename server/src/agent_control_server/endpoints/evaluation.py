@@ -18,6 +18,7 @@ from sqlalchemy import select
 from ..auth_framework import Operation, Principal, require_operation
 from ..db import AsyncSessionLocal
 from ..errors import APIValidationError, NotFoundError
+from ..feature_flags import project_controls_enabled
 from ..logging_utils import get_logger
 from ..models import Agent
 from ..services.controls import ControlService
@@ -181,6 +182,13 @@ async def _load_engine_controls(
             namespace_key=namespace_key,
             target_type=request.target_type,
             target_id=request.target_id,
+            target_project_id=(
+                principal.project_id
+                if principal.target_id == request.target_id
+                and principal.target_type == request.target_type
+                and project_controls_enabled(principal)
+                else None
+            ),
             allow_invalid_step_name_regex=True,
         )
 

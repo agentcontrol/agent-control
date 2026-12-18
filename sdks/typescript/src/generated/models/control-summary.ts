@@ -51,6 +51,10 @@ export type ControlSummary = {
    */
   id: number;
   /**
+   * Whether this control is organization-wide. Included in the stream catalog.
+   */
+  isGlobal?: boolean | null | undefined;
+  /**
    * Control name
    */
   name: string;
@@ -97,6 +101,7 @@ export const ControlSummary$inboundSchema: z.ZodMiniType<
     enabled: z._default(types.boolean(), true),
     execution: z.optional(z.nullable(types.string())),
     id: types.number(),
+    is_global: z.optional(z.nullable(types.boolean())),
     name: types.string(),
     stages: z.optional(z.nullable(z.array(types.string()))),
     step_types: z.optional(z.nullable(z.array(types.string()))),
@@ -109,6 +114,7 @@ export const ControlSummary$inboundSchema: z.ZodMiniType<
   z.transform((v) => {
     return remap$(v, {
       "cloned_from_control_id": "clonedFromControlId",
+      "is_global": "isGlobal",
       "step_types": "stepTypes",
       "template_backed": "templateBacked",
       "template_rendered": "templateRendered",

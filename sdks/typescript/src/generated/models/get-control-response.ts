@@ -42,6 +42,10 @@ export type GetControlResponse = {
    */
   id: number;
   /**
+   * Scope of a project-associated control
+   */
+  isGlobal?: boolean | null | undefined;
+  /**
    * Control name
    */
   name: string;
@@ -78,11 +82,13 @@ export const GetControlResponse$inboundSchema: z.ZodMiniType<
       UnrenderedTemplateControl$inboundSchema,
     ]),
     id: types.number(),
+    is_global: z.optional(z.nullable(types.boolean())),
     name: types.string(),
   }),
   z.transform((v) => {
     return remap$(v, {
       "cloned_from_control_id": "clonedFromControlId",
+      "is_global": "isGlobal",
     });
   }),
 );

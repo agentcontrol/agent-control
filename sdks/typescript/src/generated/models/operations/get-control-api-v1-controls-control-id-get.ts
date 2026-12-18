@@ -7,11 +7,21 @@ import { remap as remap$ } from "../../lib/primitives.js";
 
 export type GetControlApiV1ControlsControlIdGetRequest = {
   controlId: number;
+  /**
+   * Stream target type
+   */
+  attachmentTargetType?: string | null | undefined;
+  /**
+   * Stream target ID
+   */
+  attachmentTargetId?: string | null | undefined;
 };
 
 /** @internal */
 export type GetControlApiV1ControlsControlIdGetRequest$Outbound = {
   control_id: number;
+  attachment_target_type?: string | null | undefined;
+  attachment_target_id?: string | null | undefined;
 };
 
 /** @internal */
@@ -22,10 +32,14 @@ export const GetControlApiV1ControlsControlIdGetRequest$outboundSchema:
   > = z.pipe(
     z.object({
       controlId: z.int(),
+      attachmentTargetType: z.optional(z.nullable(z.string())),
+      attachmentTargetId: z.optional(z.nullable(z.string())),
     }),
     z.transform((v) => {
       return remap$(v, {
         controlId: "control_id",
+        attachmentTargetType: "attachment_target_type",
+        attachmentTargetId: "attachment_target_id",
       });
     }),
   );
