@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
+from uuid import UUID
 
 from agent_control_models import JSONObject
 from fastapi import Request
@@ -50,6 +51,9 @@ class Operation(StrEnum):
     CONTROLS_CREATE = "controls.create"
     CONTROLS_UPDATE = "controls.update"
     CONTROLS_DELETE = "controls.delete"
+    PROJECT_CONTROLS_CREATE = "project_controls.create"
+    PROJECT_CONTROLS_UPDATE = "project_controls.update"
+    PROJECT_CONTROLS_SHARE = "project_controls.share"
     POLICIES_READ = "policies.read"
     POLICIES_CREATE = "policies.create"
     POLICIES_UPDATE = "policies.update"
@@ -96,6 +100,17 @@ class Principal:
     scopes: tuple[str, ...] = ()
     grant_expires_at: datetime | None = None
     extensions: JSONObject | None = None
+
+    @property
+    def project_id(self) -> UUID | None:
+        """Return the project resolved by the trusted authorization provider."""
+        raw = (self.extensions or {}).get("project_id")
+        if not isinstance(raw, str):
+            return None
+        try:
+            return UUID(raw)
+        except ValueError:
+            return None
 
 
 ContextBuilder = Callable[[Request], dict[str, Any] | Awaitable[dict[str, Any]]]

@@ -14,9 +14,6 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from agent_control_models.errors import ErrorCode, ErrorReason
-from fastapi.testclient import TestClient
-from httpx import Response
-
 from agent_control_server.auth_framework import Operation, Principal, set_authorizer
 from agent_control_server.auth_framework import config as auth_config
 from agent_control_server.auth_framework.providers import (
@@ -27,6 +24,8 @@ from agent_control_server.auth_framework.providers.http_upstream import HttpUpst
 from agent_control_server.errors import APIError, ForbiddenError, NotFoundError
 from agent_control_server.models import DEFAULT_NAMESPACE_KEY
 from agent_control_server.services.control_bindings import ControlBindingsService
+from fastapi.testclient import TestClient
+from httpx import Response
 
 from .utils import VALID_CONTROL_PAYLOAD
 
@@ -1505,6 +1504,42 @@ def test_non_admin_can_read(non_admin_client: TestClient, client: TestClient) ->
 
 
 # Natural-key (idempotent) endpoints.
+
+
+def test_binding_writes_reject_disabling_with_rollout_enabled(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GALILEO_FEATURE_FLAG_RESTRICT_ORG_CONTROL_WRITES", "enabled")
+    control_id = _create_control(client)
+    key = {"target_type": "env", "target_id": "prod", "control_id": control_id}
+    by_key = f"{_BINDINGS_URL}/by-key"
+    response = client.put(by_key, json={**key, "step_names": ["book"]})
+    assert response.status_code == 200, response.text
+    binding_url = f"{_BINDINGS_URL}/{response.json()['binding_id']}"
+    new_target = {"target_type": "env", "target_id": "other", "enabled": False}
+
+    for method, url, body in (
+        ("PUT", _BINDINGS_URL, {**new_target, "control_id": control_id}),
+        ("PUT", by_key, {**key, "enabled": False}),
+        ("PATCH", by_key, {**key, "enabled": False, "step_names": ["other"]}),
+        ("PATCH", binding_url, {"enabled": False}),
+        (
+            "POST",
+            f"/api/v1/controls/{control_id}/clone-and-bind",
+            {"target_binding": new_target},
+        ),
+    ):
+        response = client.request(method, url, json=body)
+        assert response.status_code == 400, response.text
+        assert "by-key:delete" in response.json()["hint"]
+
+    response = client.get(binding_url)
+    assert response.status_code == 200, response.text
+    assert response.json()["enabled"] is True
+    assert response.json()["step_names"] == ["book"]
+    response = client.get(_BINDINGS_URL, params={"target_type": "env", "target_id": "other"})
+    assert response.status_code == 200, response.text
+    assert response.json()["bindings"] == []
 
 
 def test_upsert_by_key_creates_new_binding(client: TestClient) -> None:
