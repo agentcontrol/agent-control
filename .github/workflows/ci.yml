@@ -185,8 +185,6 @@ jobs:
 
   sdk-ts-ci:
     runs-on: ubuntu-latest
-    env:
-      SPEAKEASY_API_KEY: ${{ secrets.SPEAKEASY_API_KEY }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -216,9 +214,6 @@ jobs:
         working-directory: ./sdks/typescript
         run: pnpm install --frozen-lockfile
 
-      - name: Install pinned Speakeasy CLI
-        run: make -C sdks/typescript speakeasy-install
-
       - name: Test TypeScript SDK naming generator
         run: make sdk-ts-overlay-test
 
@@ -234,7 +229,11 @@ jobs:
       - name: Build TypeScript SDK
         run: make sdk-ts-build
 
+      # This target installs Speakeasy and requires a secret unavailable to fork PRs.
       - name: Verify generated TypeScript client is current
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          SPEAKEASY_API_KEY: ${{ secrets.SPEAKEASY_API_KEY }}
         run: make sdk-ts-generate-check
 
       - name: Verify generated method naming conventions

@@ -11,7 +11,9 @@ on:
 
 jobs:
   release-sdk-ts:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
       id-token: write
@@ -19,8 +21,6 @@ jobs:
       pull-requests: write
     env:
       SPEAKEASY_API_KEY: ${{ secrets.SPEAKEASY_API_KEY }}
-      # npm provenance publish is rejected for private GitHub repositories (E422).
-      NPM_CONFIG_PROVENANCE: "false"
 
     steps:
       - name: Checkout
@@ -44,7 +44,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22.14.0"
-          registry-url: "https://registry.npmjs.org"
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -73,29 +72,21 @@ jobs:
       - name: Build TypeScript SDK
         run: make sdk-ts-build
 
+      - name: Install npm for Trusted Publishing
+        run: npm install --global npm@11.11.0
+
       - name: Run semantic-release
         working-directory: ./sdks/typescript
         env:
           GITHUB_TOKEN: ${{ secrets.GALILEO_AUTOMATION_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
 
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.dry_run }}" == "true" ]]; then
+          if [[ "$DRY_RUN" == "true" ]]; then
             echo "Running semantic-release dry-run."
             pnpm run release:dry-run
             exit 0
-          fi
-
-          if [[ "${{ github.ref_name }}" != "main" ]]; then
-            echo "Publish runs must be dispatched from main. Current ref: ${{ github.ref_name }}"
-            exit 1
-          fi
-
-          if [[ -z "${NPM_TOKEN}" ]]; then
-            echo "NPM_TOKEN secret is required for publish runs."
-            exit 1
           fi
 
           pnpm run release
