@@ -7,11 +7,10 @@ import pytest
 from agent_control_engine import core as engine_core
 from agent_control_evaluators import clear_evaluator_cache
 from agent_control_models import EvaluatorSpec
+from agent_control_server.models import Control, ControlBinding
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-
-from agent_control_server.models import Control, ControlBinding
 
 from .conftest import engine
 from .utils import VALID_CONTROL_PAYLOAD
@@ -182,6 +181,37 @@ def test_direct_binding_rejects_a_stored_legacy_cisco_config(
             session.scalar(select(ControlBinding.id).where(ControlBinding.control_id == control_id))
             is None
         )
+
+
+def test_direct_binding_allows_an_unrendered_template(client: TestClient) -> None:
+    # Given: a draft template whose required endpoint parameter is not supplied yet.
+    definition: dict[str, Any] = _control_data({})
+    del definition["enabled"]
+    definition["condition"]["evaluator"]["config"]["api_url"] = {"$param": "endpoint"}
+    created = client.put(
+        "/api/v1/controls",
+        json={
+            "name": "draft-cisco-template",
+            "data": {
+                "template": {
+                    "parameters": {"endpoint": {"type": "string", "label": "Endpoint"}},
+                    "definition_template": definition,
+                },
+                "template_values": {},
+            },
+        },
+    )
+    assert created.status_code == 200, created.text
+    control_id = created.json()["control_id"]
+
+    # When: the draft control is attached to a target before rendering.
+    resp = client.put(
+        "/api/v1/control-bindings",
+        json={"control_id": control_id, "target_type": "log_stream", "target_id": "draft"},
+    )
+
+    # Then: draft templates remain attachable while their required values are pending.
+    assert resp.status_code == 200, resp.text
 
 
 @pytest.mark.parametrize("state", ["disabled", "outside-scope", "applicable"])
