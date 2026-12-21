@@ -44,9 +44,8 @@ export AI_DEFENSE_API_KEY="<your_key>"
 
 Evaluator config fields (all optional unless stated):
 
-- `api_key_env: str = "AI_DEFENSE_API_KEY"`
 - `region: "us" | "ap" | "eu" | None = "us"` (ignored if `api_url` set)
-- `api_url: str | None = None` (full endpoint override; e.g., `https://us.../api/v1/inspect/chat`)
+- `api_url: str | None = None` (if set, must be an exact regional HTTPS Chat Inspection endpoint listed below)
 - `timeout_ms: int = 15000`
 - `on_error: "allow" | "deny" = "allow"` (fail-open or fail-closed on transport/response errors)
 - `payload_field: "input" | "output" | None = None`
@@ -56,6 +55,11 @@ Evaluator config fields (all optional unless stated):
 - `metadata: dict[str, Any] | None = None` (forwarded to API per OpenAPI spec)
 - `inspect_config: dict[str, Any] | None = None` (forwarded to API per OpenAPI spec)
 - `include_raw_response: bool = false` (when true, includes the full provider response under `metadata.raw`)
+
+The evaluator always reads `AI_DEFENSE_API_KEY` from its process environment. A legacy `api_key_env`
+setting is ignored. The evaluator validates `api_url` against the regional endpoint allowlist before
+creating an HTTP client, and inspection requests do not follow redirects. An invalid URL is rejected
+when that Cisco control is evaluated, without affecting unrelated controls during control loading.
 
 ## Available Evaluators
 

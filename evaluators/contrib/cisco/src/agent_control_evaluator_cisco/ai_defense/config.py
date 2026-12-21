@@ -1,27 +1,41 @@
+"""Configuration and runtime endpoint policy for Cisco AI Defense."""
+
 from __future__ import annotations
 
+from types import MappingProxyType
 from typing import Any, Literal
 
 from agent_control_evaluators import EvaluatorConfig
 from pydantic import Field
 
+AI_DEFENSE_API_KEY_ENV = "AI_DEFENSE_API_KEY"
+
+REGION_BASE_URLS = MappingProxyType(
+    {
+        "us": "https://us.api.inspect.aidefense.security.cisco.com",
+        "ap": "https://ap.api.inspect.aidefense.security.cisco.com",
+        "eu": "https://eu.api.inspect.aidefense.security.cisco.com",
+    }
+)
+
+
+def build_endpoint(base_url: str) -> str:
+    """Build the Chat Inspection path for a regional Cisco service root."""
+    return f"{base_url.rstrip('/')}/api/v1/inspect/chat"
+
+
+_CHAT_INSPECTION_ENDPOINTS = frozenset(build_endpoint(url) for url in REGION_BASE_URLS.values())
+
 
 class CiscoAIDefenseConfig(EvaluatorConfig):
-    """Configuration for Cisco AI Defense evaluator (REST).
+    """Cisco AI Defense settings.
 
-    Attributes:
-        api_key_env: Env var name for API key
-        region: Optional server region (us, ap, eu); ignored if api_url set
-        api_url: Optional full endpoint override
-        timeout_ms: Request timeout (milliseconds)
-        on_error: Error policy (allow=fail-open, deny=fail-closed)
-        payload_field: Force single-message role: input→user, output→assistant
-        messages_strategy: "single" (synthesize) or "history" (pass-through messages)
-        metadata: Optional metadata object to include (OpenAPI spec)
-        inspect_config: Optional Inspect API config passthrough (see OpenAPI spec)
+    Endpoint policy is checked through :attr:`endpoint_url` when an applicable
+    Cisco control is evaluated. The generic control parser may validate this
+    model while loading controls outside the evaluator's scope, so the URL
+    field intentionally remains a plain string here.
     """
 
-    api_key_env: str = "AI_DEFENSE_API_KEY"
     region: Literal["us", "ap", "eu"] | None = "us"
     api_url: str | None = None
     timeout_ms: int = Field(default=15_000, ge=1)
@@ -31,3 +45,17 @@ class CiscoAIDefenseConfig(EvaluatorConfig):
     metadata: dict[str, Any] | None = None
     inspect_config: dict[str, Any] | None = None
     include_raw_response: bool = False
+
+    @property
+    def endpoint_url(self) -> str:
+        """Resolve the regional endpoint or validate an exact approved override.
+
+        Raises:
+            ValueError: If the configured endpoint is not an official regional
+                Cisco AI Defense Chat Inspection endpoint.
+        """
+        if self.api_url is not None:
+            if self.api_url not in _CHAT_INSPECTION_ENDPOINTS:
+                raise ValueError("Use a supported regional Cisco AI Defense Chat Inspection URL.")
+            return self.api_url
+        return build_endpoint(REGION_BASE_URLS[self.region or "us"])

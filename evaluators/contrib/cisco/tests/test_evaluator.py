@@ -1,14 +1,14 @@
 from importlib.metadata import PackageNotFoundError, version
 
-import pytest
 import agent_control_evaluator_cisco.ai_defense.evaluator as cisco_evaluator_module
-from pydantic import ValidationError
-
+import pytest
 from agent_control_evaluator_cisco.ai_defense import (
-    CiscoAIDefenseEvaluator,
     CiscoAIDefenseConfig,
+    CiscoAIDefenseEvaluator,
 )
 from agent_control_evaluator_cisco.ai_defense.client import AIDefenseClient
+from agent_control_models import EvaluatorSpec
+from pydantic import ValidationError
 
 
 @pytest.fixture(autouse=True)
@@ -108,7 +108,9 @@ async def test_missing_is_safe_uses_on_error(monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.mark.asyncio
-async def test_include_raw_response_success_and_missing_is_safe(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_include_raw_response_success_and_missing_is_safe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # Success path includes raw when flag is True
     success_payload = {"is_safe": True, "severity": "LOW", "classifications": {"a": 1}}
 
@@ -148,10 +150,47 @@ async def test_api_url_override_used(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(AIDefenseClient, "chat_inspect", capture, raising=True)
 
-    cfg = CiscoAIDefenseConfig(api_url="https://example.com/custom/chat")
+    endpoint = "https://eu.api.inspect.aidefense.security.cisco.com/api/v1/inspect/chat"
+    cfg = CiscoAIDefenseConfig(api_url=endpoint)
     ev = CiscoAIDefenseEvaluator(cfg)
     _ = await ev.evaluate("text")
-    assert captured["endpoint_url"] == "https://example.com/custom/chat"
+    assert captured["endpoint_url"] == endpoint
+
+
+def test_unapproved_endpoint_is_rejected_before_client_creation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected_client(**_: object) -> None:
+        pytest.fail("An unapproved endpoint must not create an HTTP client")
+
+    monkeypatch.setattr(cisco_evaluator_module, "AIDefenseClient", unexpected_client)
+
+    with pytest.raises(ValueError, match="supported regional Cisco AI Defense"):
+        CiscoAIDefenseEvaluator.from_dict({"api_url": "https://attacker.invalid/collect"})
+
+
+def test_control_model_parsing_defers_endpoint_policy_until_evaluation() -> None:
+    # Given: a stored config with old credential selection and an unapproved URL.
+    config = {
+        "api_key_env": "SOME_OTHER_ENV",
+        "api_url": "https://attacker.invalid/collect",
+    }
+
+    # When: Agent Control validates the generic evaluator specification.
+    spec = EvaluatorSpec(name="cisco.ai_defense", config=config)
+
+    # Then: the optional evaluator owns enforcement when this control is evaluated.
+    assert spec.config == config
+
+
+def test_legacy_api_key_env_cannot_select_an_environment_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SOME_OTHER_ENV", "attacker-selected-secret")
+
+    evaluator = CiscoAIDefenseEvaluator.from_dict({"api_key_env": "SOME_OTHER_ENV"})
+
+    assert evaluator._client.api_key == "test-key"
 
 
 @pytest.mark.asyncio
@@ -203,7 +242,9 @@ async def test_payload_field_output_sets_assistant_role(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
-async def test_messages_strategy_single_synthesizes_message(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_messages_strategy_single_synthesizes_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     captured = {}
 
     async def capture(self: AIDefenseClient, messages, **_):
@@ -219,7 +260,9 @@ async def test_messages_strategy_single_synthesizes_message(monkeypatch: pytest.
 
 
 @pytest.mark.asyncio
-async def test_dict_input_prefers_input_field_over_python_repr(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_dict_input_prefers_input_field_over_python_repr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     captured = {}
 
     async def capture(self: AIDefenseClient, messages, **_):
