@@ -4,6 +4,7 @@ import datetime as dt
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
+from uuid import UUID
 
 from agent_control_models import (
     ControlDefinition,
@@ -13,18 +14,32 @@ from agent_control_models import (
 from agent_control_models.errors import ErrorCode, ValidationErrorItem
 from agent_control_models.policy import Control as APIControl
 from pydantic import ValidationError
-from sqlalchemy import Integer, String, delete, exists, func, literal, or_, select, union, union_all
+from sqlalchemy import (
+    Integer,
+    String,
+    and_,
+    delete,
+    exists,
+    func,
+    literal,
+    or_,
+    select,
+    union,
+    union_all,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql import Select
+from sqlalchemy.sql import ColumnElement, Select
 
-from ..errors import APIValidationError, NotFoundError
+from ..binding_features import binding_filters_enabled
+from ..errors import APIValidationError, BadRequestError, ConflictError, NotFoundError
 from ..models import (
     Control,
     ControlBinding,
     ControlVersion,
     agent_controls,
     agent_policies,
+    controls_projects,
     policy_controls,
 )
 from .control_definitions import (
@@ -84,6 +99,8 @@ class ControlTargetAttachment:
     target_type: str
     target_id: str
     enabled: bool
+    step_names: list[str] | None
+    step_name_regex: str | None
 
 
 @dataclass(frozen=True)
@@ -127,6 +144,7 @@ class ControlService:
         data: dict[str, Any],
         cloned_from_control_id: int | None = None,
         seed_source_id: str | None = None,
+        is_global: bool = True,
     ) -> Control:
         """Create a new pending control row."""
         control = Control(
@@ -135,6 +153,7 @@ class ControlService:
             data=data,
             cloned_from_control_id=cloned_from_control_id,
             seed_source_id=seed_source_id,
+            is_global=is_global,
         )
         self._db.add(control)
         return control
@@ -147,6 +166,20 @@ class ControlService:
     @staticmethod
     def replace_control_data(control: Control, *, data: dict[str, Any]) -> None:
         """Replace the stored JSON payload for a control."""
+        if binding_filters_enabled():
+            stored_scope = control.data.get("scope")
+            new_scope = data.get("scope")
+            stored_scope = stored_scope if isinstance(stored_scope, dict) else {}
+            new_scope = new_scope if isinstance(new_scope, dict) else {}
+            if any(
+                stored_scope.get(field) != new_scope.get(field)
+                for field in ("step_names", "step_name_regex")
+            ):
+                raise BadRequestError(
+                    error_code=ErrorCode.VALIDATION_ERROR,
+                    detail="The step-name filter on an existing control definition is read-only.",
+                    hint="Preserve the definition's filter and edit the stream binding's filter.",
+                )
         control.data = data
 
     @staticmethod
@@ -188,6 +221,7 @@ class ControlService:
         stmt = select(Control).where(
             Control.id == control_id,
             Control.namespace_key == namespace_key,
+            Control.is_global.is_(True),
         )
         if for_update:
             stmt = stmt.with_for_update()
@@ -209,6 +243,7 @@ class ControlService:
         *,
         for_update: bool = False,
         namespace_key: str,
+        include_project_controls: bool = False,
     ) -> Control:
         """Load an active control row or raise CONTROL_NOT_FOUND.
 
@@ -221,6 +256,8 @@ class ControlService:
             Control.namespace_key == namespace_key,
             Control.deleted_at.is_(None),
         )
+        if not include_project_controls:
+            stmt = stmt.where(Control.is_global.is_(True))
         if for_update:
             stmt = stmt.with_for_update()
         result = await self._db.execute(stmt)
@@ -234,6 +271,90 @@ class ControlService:
                 hint="Verify the control ID is correct and the control has been created.",
             )
         return control
+
+    async def get_project_ids(self, control: Control) -> set[UUID]:
+        rows = await self._db.scalars(
+            select(controls_projects.c.project_id).where(
+                controls_projects.c.namespace_key == control.namespace_key,
+                controls_projects.c.control_id == control.id,
+            )
+        )
+        return set(rows)
+
+    async def add_project_links(self, control: Control, project_ids: set[UUID]) -> None:
+        """Insert the validated scope for a new control in the create transaction."""
+        if project_ids:
+            await self._db.execute(
+                controls_projects.insert(),
+                [
+                    {
+                        "namespace_key": control.namespace_key,
+                        "control_id": control.id,
+                        "project_id": project_id,
+                    }
+                    for project_id in sorted(project_ids)
+                ],
+            )
+
+    async def replace_project_links(
+        self, control: Control, *, current_ids: set[UUID], project_ids: set[UUID]
+    ) -> None:
+        """Replace sharing while holding the control lock used by binding attach."""
+        removed = current_ids - project_ids
+        if removed:
+            # A pre-scope binding has no verified owner. Keep access until it can be detached
+            # or classified, without disclosing that binding's target to the sharing caller.
+            unclassified = await self._db.scalar(
+                select(ControlBinding.id)
+                .where(
+                    ControlBinding.namespace_key == control.namespace_key,
+                    ControlBinding.control_id == control.id,
+                    ControlBinding.project_id.is_(None),
+                )
+                .limit(1)
+            )
+            if unclassified is not None:
+                raise ConflictError(
+                    error_code=ErrorCode.CONTROL_BINDING_CONFLICT,
+                    detail="Resolve unclassified stream bindings before removing project access.",
+                )
+            affected = await self._db.execute(
+                select(ControlBinding.target_id)
+                .where(
+                    ControlBinding.namespace_key == control.namespace_key,
+                    ControlBinding.control_id == control.id,
+                    ControlBinding.project_id.in_(removed),
+                )
+                .distinct()
+                .order_by(ControlBinding.target_id)
+                .limit(20)
+            )
+            targets = affected.scalars().all()
+            if targets:
+                raise ConflictError(
+                    error_code=ErrorCode.CONTROL_BINDING_CONFLICT,
+                    detail="Detach the affected bindings before removing project access.",
+                    errors=[
+                        ValidationErrorItem(
+                            resource="ControlBinding",
+                            field="target_id",
+                            code="binding_blocks_project_removal",
+                            message=target_id,
+                        )
+                        for target_id in targets
+                    ],
+                )
+            await self._db.execute(
+                delete(controls_projects).where(
+                    controls_projects.c.namespace_key == control.namespace_key,
+                    controls_projects.c.control_id == control.id,
+                    controls_projects.c.project_id.in_(removed),
+                )
+            )
+        added = project_ids - current_ids
+        if removed or added:
+            await self.add_project_links(control, added)
+            control.sharing_version += 1
 
     async def active_control_name_exists(
         self,
@@ -392,6 +513,8 @@ class ControlService:
         namespace_key: str,
         target_type: str | None = None,
         target_id: str | None = None,
+        bindings_only: bool = False,
+        target_project_id: UUID | None = None,
         allow_invalid_step_name_regex: bool = False,
         rendered_state: AgentControlRenderedState = "rendered",
         enabled_state: AgentControlEnabledState = "enabled",
@@ -404,6 +527,10 @@ class ControlService:
         - when ``target_type`` and ``target_id`` are both supplied, controls
           attached to that target through enabled bindings in the same
           namespace
+
+        With bindings_only and a target pair, only enabled target bindings contribute
+        and their saved filters override the definition. Legacy resolution uses the
+        definition's scope.
 
         ``namespace_key`` scopes every joined table; bindings, agent
         attachments, policies, and the controls themselves must all live in
@@ -423,14 +550,17 @@ class ControlService:
             namespace_key=namespace_key,
             target_type=target_type,
             target_id=target_id,
+            bindings_only=bindings_only,
+            target_project_id=target_project_id,
         )
 
         parsed_controls = [
             parse_associated_control_or_api_error(
                 control,
+                data=data,
                 allow_invalid_step_name_regex=allow_invalid_step_name_regex,
             )
-            for control in db_controls
+            for control, data in db_controls
         ]
         return [
             control
@@ -446,6 +576,8 @@ class ControlService:
         namespace_key: str,
         target_type: str | None = None,
         target_id: str | None = None,
+        bindings_only: bool = False,
+        target_project_id: UUID | None = None,
         allow_invalid_step_name_regex: bool = False,
     ) -> list[RuntimeControl]:
         """Return runtime-parsed controls for evaluation hot paths.
@@ -459,6 +591,8 @@ class ControlService:
             namespace_key=namespace_key,
             target_type=target_type,
             target_id=target_id,
+            bindings_only=bindings_only,
+            target_project_id=target_project_id,
         )
         return parse_runtime_controls(
             db_controls,
@@ -481,11 +615,30 @@ class ControlService:
         tag: str | None,
         attachment_target_type: str | None = None,
         attachment_target_id: str | None = None,
+        catalog_project_id: UUID | None = None,
+        include_global: bool = True,
     ) -> ControlListPage:
         """Return paginated active controls for the browse endpoint."""
+        visibility: ColumnElement[bool] = (
+            Control.is_global.is_(True) if include_global else literal(False)
+        )
+        if catalog_project_id is not None:
+            visibility = or_(
+                visibility,
+                exists().where(
+                    controls_projects.c.namespace_key == Control.namespace_key,
+                    controls_projects.c.control_id == Control.id,
+                    controls_projects.c.project_id == catalog_project_id,
+                    Control.is_global.is_(False),
+                ),
+            )
         query = (
             select(Control)
-            .where(Control.namespace_key == namespace_key, Control.deleted_at.is_(None))
+            .where(
+                Control.namespace_key == namespace_key,
+                Control.deleted_at.is_(None),
+                visibility,
+            )
             .order_by(Control.id.desc())
         )
         query = self._apply_control_list_filters(
@@ -514,7 +667,11 @@ class ControlService:
         total_query = (
             select(func.count())
             .select_from(Control)
-            .where(Control.namespace_key == namespace_key, Control.deleted_at.is_(None))
+            .where(
+                Control.namespace_key == namespace_key,
+                Control.deleted_at.is_(None),
+                visibility,
+            )
         )
         total_query = self._apply_control_list_filters(
             total_query,
@@ -607,6 +764,7 @@ class ControlService:
         target_type: str | None = None,
         target_id: str | None = None,
         include_targets: bool = True,
+        include_direct: bool = True,
     ) -> dict[int, ControlAttachmentSet]:
         """Return direct policy, direct agent, and target attachments for controls."""
         if not control_ids:
@@ -626,46 +784,50 @@ class ControlService:
             control_id: 0 for control_id in unique_control_ids
         }
 
-        policy_result = await self._db.execute(
-            select(policy_controls.c.control_id, policy_controls.c.policy_id).where(
-                policy_controls.c.namespace_key == namespace_key,
-                policy_controls.c.control_id.in_(unique_control_ids),
+        if include_direct:
+            policy_result = await self._db.execute(
+                select(policy_controls.c.control_id, policy_controls.c.policy_id).where(
+                    policy_controls.c.namespace_key == namespace_key,
+                    policy_controls.c.control_id.in_(unique_control_ids),
+                )
             )
-        )
-        for control_id, policy_id in policy_result.all():
-            policy_ids_by_control[cast(int, control_id)].add(cast(int, policy_id))
+            for control_id, policy_id in policy_result.all():
+                policy_ids_by_control[cast(int, control_id)].add(cast(int, policy_id))
 
-        agent_result = await self._db.execute(
-            select(agent_controls.c.control_id, agent_controls.c.agent_name).where(
-                agent_controls.c.namespace_key == namespace_key,
-                agent_controls.c.control_id.in_(unique_control_ids),
+            agent_result = await self._db.execute(
+                select(agent_controls.c.control_id, agent_controls.c.agent_name).where(
+                    agent_controls.c.namespace_key == namespace_key,
+                    agent_controls.c.control_id.in_(unique_control_ids),
+                )
             )
-        )
-        for control_id, agent_name in agent_result.all():
-            agent_names_by_control[cast(int, control_id)].add(cast(str, agent_name))
+            for control_id, agent_name in agent_result.all():
+                agent_names_by_control[cast(int, control_id)].add(cast(str, agent_name))
 
         if include_targets:
-            target_rank = func.row_number().over(
-                partition_by=ControlBinding.control_id,
-                order_by=ControlBinding.id.desc(),
-            ).label("target_rank")
-            target_total = func.count().over(
-                partition_by=ControlBinding.control_id
-            ).label("target_total")
-            target_query = (
-                select(
-                    ControlBinding.control_id,
-                    ControlBinding.id,
-                    ControlBinding.target_type,
-                    ControlBinding.target_id,
-                    ControlBinding.enabled,
-                    target_rank,
-                    target_total,
+            target_rank = (
+                func.row_number()
+                .over(
+                    partition_by=ControlBinding.control_id,
+                    order_by=ControlBinding.id.desc(),
                 )
-                .where(
-                    ControlBinding.namespace_key == namespace_key,
-                    ControlBinding.control_id.in_(unique_control_ids),
-                )
+                .label("target_rank")
+            )
+            target_total = (
+                func.count().over(partition_by=ControlBinding.control_id).label("target_total")
+            )
+            target_query = select(
+                ControlBinding.control_id,
+                ControlBinding.id,
+                ControlBinding.target_type,
+                ControlBinding.target_id,
+                ControlBinding.enabled,
+                ControlBinding.step_names,
+                ControlBinding.step_name_regex,
+                target_rank,
+                target_total,
+            ).where(
+                ControlBinding.namespace_key == namespace_key,
+                ControlBinding.control_id.in_(unique_control_ids),
             )
             if target_type is not None:
                 target_query = target_query.where(ControlBinding.target_type == target_type)
@@ -679,6 +841,8 @@ class ControlService:
                     target_rows.c.target_type,
                     target_rows.c.target_id,
                     target_rows.c.enabled,
+                    target_rows.c.step_names,
+                    target_rows.c.step_name_regex,
                     target_rows.c.target_total,
                 )
                 .where(
@@ -693,6 +857,8 @@ class ControlService:
                 binding_target_type,
                 binding_target_id,
                 enabled,
+                step_names,
+                step_name_regex,
                 target_total,
             ) in (
                 target_result.all()
@@ -705,6 +871,8 @@ class ControlService:
                         target_type=cast(str, binding_target_type),
                         target_id=cast(str, binding_target_id),
                         enabled=cast(bool, enabled),
+                        step_names=cast(list[str] | None, step_names),
+                        step_name_regex=cast(str | None, step_name_regex),
                     )
                 )
 
@@ -944,16 +1112,48 @@ class ControlService:
         namespace_key: str,
         target_type: str | None = None,
         target_id: str | None = None,
-    ) -> Sequence[Control]:
-        """Return the de-duplicated set of effective DB control rows for an agent.
+        bindings_only: bool = False,
+        target_project_id: UUID | None = None,
+    ) -> list[tuple[Control, dict[str, Any]]]:
+        """Resolve controls and effective data without changing stored definitions.
 
-        Composite foreign keys make cross-namespace writes impossible, but
-        every read must still scope to ``namespace_key`` explicitly so a
-        compromised or mis-routed caller cannot observe rows it did not
-        ask for. Each joined table is filtered on the supplied namespace.
+        Project-scoped controls are included only when the caller provides a
+        project context and the control is associated with that project.
         """
+        has_target = target_type is not None and target_id is not None
+        stmt = (
+            select(Control)
+            .where(Control.namespace_key == namespace_key, Control.deleted_at.is_(None))
+            .order_by(Control.id.desc())
+        )
+
+        project_scope: ColumnElement[bool] = Control.is_global.is_(True)
+        if target_project_id is not None:
+            project_scope = or_(
+                project_scope,
+                exists().where(
+                    controls_projects.c.namespace_key == Control.namespace_key,
+                    controls_projects.c.control_id == Control.id,
+                    controls_projects.c.project_id == target_project_id,
+                ),
+            )
+
+        if has_target:
+            target_binding = and_(
+                ControlBinding.control_id == Control.id,
+                ControlBinding.namespace_key == namespace_key,
+                ControlBinding.target_type == target_type,
+                ControlBinding.target_id == target_id,
+            )
+            if bindings_only:
+                stmt = stmt.join(ControlBinding, target_binding).where(
+                    ControlBinding.enabled.is_(True), project_scope
+                )
+            else:
+                stmt = stmt.outerjoin(ControlBinding, target_binding)
+
         policy_control_ids = (
-            select(policy_controls.c.control_id.label("control_id"))
+            select(policy_controls.c.control_id)
             .select_from(
                 policy_controls.join(
                     agent_policies,
@@ -967,38 +1167,32 @@ class ControlService:
                 policy_controls.c.namespace_key == namespace_key,
             )
         )
-        direct_control_ids = select(agent_controls.c.control_id.label("control_id")).where(
+        direct_control_ids = select(agent_controls.c.control_id).where(
             agent_controls.c.agent_name == agent_name,
             agent_controls.c.namespace_key == namespace_key,
         )
-
-        sources = [policy_control_ids, direct_control_ids]
-        if target_type is not None and target_id is not None:
-            binding_control_ids = select(ControlBinding.control_id.label("control_id")).where(
-                ControlBinding.namespace_key == namespace_key,
-                ControlBinding.target_type == target_type,
-                ControlBinding.target_id == target_id,
-                ControlBinding.enabled.is_(True),
-            )
-            sources.append(binding_control_ids)
-
-        control_ids_subquery = union(*sources).subquery()
-
-        stmt = (
-            select(Control)
-            .join(
-                control_ids_subquery,
-                Control.id == control_ids_subquery.c.control_id,
-            )
-            .where(
-                Control.namespace_key == namespace_key,
-                Control.deleted_at.is_(None),
-            )
-            .order_by(Control.id.desc())
+        associated = and_(
+            Control.id.in_(union(policy_control_ids, direct_control_ids)), project_scope
         )
 
-        result = await self._db.execute(stmt)
-        return result.scalars().unique().all()
+        if has_target and not bindings_only:
+            stmt = stmt.where(
+                or_(associated, and_(ControlBinding.enabled.is_(True), project_scope))
+            )
+        elif not has_target:
+            stmt = stmt.where(associated)
+
+        if not (has_target and bindings_only):
+            result = await self._db.execute(stmt)
+            return [(control, control.data) for control in result.scalars().unique()]
+
+        result = await self._db.execute(
+            stmt.add_columns(ControlBinding.step_names, ControlBinding.step_name_regex)
+        )
+        return [
+            (control, _apply_step_name_filter(control.data, step_names, step_name_regex))
+            for control, step_names, step_name_regex in result.unique().all()
+        ]
 
     def _apply_control_list_filters(
         self,
@@ -1115,8 +1309,26 @@ def _is_unrendered_template_payload(data: object) -> bool:
     )
 
 
+def _apply_step_name_filter(
+    data: dict[str, Any], step_names: list[str] | None, step_name_regex: str | None
+) -> dict[str, Any]:
+    if step_names is None and step_name_regex is None:
+        return data
+    scope = data.get("scope")
+    if scope is not None and not isinstance(scope, dict):
+        return data
+    return {
+        **data,
+        "scope": {
+            **(scope or {}),
+            "step_names": step_names or None,
+            "step_name_regex": step_name_regex,
+        },
+    }
+
+
 def parse_runtime_controls(
-    controls: Sequence[Control],
+    controls: Sequence[tuple[Control, dict[str, Any]]],
     *,
     allow_invalid_step_name_regex: bool = False,
 ) -> list[RuntimeControl]:
@@ -1128,11 +1340,11 @@ def parse_runtime_controls(
     """
     context = {"allow_invalid_step_name_regex": True} if allow_invalid_step_name_regex else None
     runtime_controls: list[RuntimeControl] = []
-    for control in controls:
+    for control, data in controls:
         if _is_unrendered_template_payload(control.data):
             continue
         control_def = parse_runtime_control_definition_or_api_error(
-            control.data,
+            data,
             detail=f"Control '{control.name}' has corrupted data",
             resource_id=str(control.id),
             hint=f"Update the control data using PUT /api/v1/controls/{control.id}/data.",
@@ -1171,6 +1383,7 @@ def parse_associated_control_or_api_error(
     control: Control,
     *,
     allow_invalid_step_name_regex: bool = False,
+    data: dict[str, Any] | None = None,
 ) -> APIControl:
     """Parse an associated control row into the API model or raise a validation error."""
     if _is_unrendered_template_payload(control.data):
@@ -1179,7 +1392,7 @@ def parse_associated_control_or_api_error(
 
     context = {"allow_invalid_step_name_regex": True} if allow_invalid_step_name_regex else None
     control_def = parse_control_definition_or_api_error(
-        control.data,
+        control.data if data is None else data,
         detail=f"Control '{control.name}' has corrupted data",
         resource_id=str(control.id),
         hint=f"Update the control data using PUT /api/v1/controls/{control.id}/data.",

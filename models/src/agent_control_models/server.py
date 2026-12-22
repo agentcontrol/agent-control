@@ -3,6 +3,7 @@ from enum import StrEnum
 from typing import Annotated, Any, Self
 
 from pydantic import (
+    UUID4,
     BeforeValidator,
     ConfigDict,
     Field,
@@ -17,6 +18,7 @@ from .base import BaseModel
 from .controls import (
     ControlAction,
     ControlDefinition,
+    ControlScope,
     TemplateControlInput,
     TemplateDefinition,
     TemplateValue,
@@ -189,6 +191,22 @@ class CreateControlRequest(BaseModel):
         ...,
         description="Control definition to validate and store during creation",
     )
+    project_ids: list[UUID4] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=100,
+        description="Projects to share the new control with. Omit for an organization control.",
+    )
+
+
+class UpdateControlProjectsRequest(BaseModel):
+    project_ids: list[UUID4] = Field(min_length=1, max_length=100)
+    expected_version: int = Field(ge=1)
+
+
+class ControlProjectsResponse(BaseModel):
+    project_ids: list[UUID4]
+    version: int
 
 
 class InitAgentRequest(BaseModel):
@@ -540,6 +558,8 @@ class TargetAttachmentRef(BaseModel):
     target_type: str = Field(..., description="Opaque target kind")
     target_id: str = Field(..., description="Opaque target identifier")
     enabled: bool = Field(..., description="Whether this target binding is enabled")
+    step_names: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    step_name_regex: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ControlAttachments(BaseModel):
@@ -575,6 +595,11 @@ class ControlSummary(BaseModel):
     cloned_from_control_id: int | None = Field(
         None, description="Source control ID when this control is a clone."
     )
+    is_global: bool | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Whether this control is organization-wide. Included in the stream catalog.",
+    )
     description: str | None = Field(None, description="Control description")
     enabled: bool = Field(True, description="Whether control is enabled")
     execution: str | None = Field(None, description="'server' or 'sdk'")
@@ -582,6 +607,16 @@ class ControlSummary(BaseModel):
         None, description="Action applied when the control matches."
     )
     step_types: list[str] | None = Field(None, description="Step types in scope")
+    step_names: list[str] | None = Field(
+        default=None,
+        description="Exact step names on the control definition.",
+        exclude_if=lambda value: value is None,
+    )
+    step_name_regex: str | None = Field(
+        default=None,
+        description="Step name regex on the control definition.",
+        exclude_if=lambda value: value is None,
+    )
     stages: list[str] | None = Field(None, description="Evaluation stages in scope")
     tags: list[str] = Field(default_factory=list, description="Control tags")
     template_backed: bool = Field(
@@ -702,7 +737,39 @@ ControlBindingTargetField = Annotated[
 ]
 
 
-class CloneAndBindTargetBinding(BaseModel):
+class BindingStepNameFilter(BaseModel):
+    """Optional binding override. Null fields inherit and an empty list matches any name."""
+
+    step_names: list[str] | None = None
+    step_name_regex: str | None = None
+
+    @model_validator(mode="after")
+    def validate_filter(self) -> Self:
+        if self.step_names is not None and self.step_name_regex is not None:
+            raise ValueError("Choose either step_names or step_name_regex.")
+        ControlScope(step_names=self.step_names or None, step_name_regex=self.step_name_regex)
+        return self
+
+    def supplied_filter(self) -> "BindingStepNameFilter | None":
+        """Return the replacement filter when either field was explicitly provided."""
+        if self.model_fields_set & {"step_names", "step_name_regex"}:
+            return self
+        return None
+
+
+class BindingPatch(BindingStepNameFilter):
+    enabled: bool | None = Field(default=None, description="New enabled value for the binding.")
+
+    @model_validator(mode="after")
+    def validate_update(self) -> Self:
+        if self.enabled is None and (
+            "enabled" in self.model_fields_set or self.supplied_filter() is None
+        ):
+            raise ValueError("Supply enabled or a step name filter.")
+        return self
+
+
+class CloneAndBindTargetBinding(BindingStepNameFilter):
     """Target binding to create for a cloned control."""
 
     model_config = ConfigDict(extra="forbid")
@@ -746,7 +813,7 @@ class CloneAndBindControlResponse(BaseModel):
     binding_id: int = Field(..., description="Identifier of the created binding.")
 
 
-class CreateControlBindingRequest(BaseModel):
+class CreateControlBindingRequest(BindingStepNameFilter):
     """Request to attach a control to an opaque external target."""
 
     target_type: ControlBindingTargetField = Field(
@@ -785,6 +852,8 @@ class GetControlBindingResponse(BaseModel):
     enabled: bool
     created_at: dt.datetime
     updated_at: dt.datetime
+    step_names: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    step_name_regex: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ListControlBindingsResponse(BaseModel):
@@ -797,10 +866,8 @@ class ListControlBindingsResponse(BaseModel):
     )
 
 
-class PatchControlBindingRequest(BaseModel):
-    """Request to update a control binding's enabled flag."""
-
-    enabled: bool = Field(..., description="New enabled value for the binding.")
+class PatchControlBindingRequest(BindingPatch):
+    """Request to update a control binding's enabled state or step name filter."""
 
 
 class PatchControlBindingResponse(BaseModel):
@@ -816,7 +883,7 @@ class DeleteControlBindingResponse(BaseModel):
     success: bool = Field(..., description="Whether the deletion succeeded.")
 
 
-class UpsertControlBindingRequest(BaseModel):
+class UpsertControlBindingRequest(BindingStepNameFilter):
     """Request to attach (or update) a control binding by natural key.
 
     Idempotent: an existing binding with the same
@@ -852,7 +919,7 @@ class UpsertControlBindingResponse(BaseModel):
     enabled: bool = Field(..., description="Current enabled value.")
 
 
-class PatchControlBindingByKeyRequest(BaseModel):
+class PatchControlBindingByKeyRequest(BindingPatch):
     """Request to update an existing control binding by natural key."""
 
     target_type: ControlBindingTargetField = Field(
@@ -861,10 +928,7 @@ class PatchControlBindingByKeyRequest(BaseModel):
     target_id: ControlBindingTargetField = Field(
         ..., description="Opaque external identifier within the target_type."
     )
-    control_id: int = Field(
-        ..., gt=0, description="ID of the bound control."
-    )
-    enabled: bool = Field(..., description="New enabled value for the binding.")
+    control_id: int = Field(..., gt=0, description="ID of the bound control.")
 
 
 class DeleteControlBindingByKeyRequest(BaseModel):

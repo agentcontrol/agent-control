@@ -27,8 +27,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..auth_framework import Operation, Principal, get_authorizer, require_operation
 from ..auth_framework.core import IdentityResolver
 from ..auth_framework.target_context import complete_target_context
+from ..binding_features import validate_binding_write
 from ..db import AsyncSessionLocal, get_async_db
 from ..errors import APIValidationError, BadRequestError, ForbiddenError, NotFoundError
+from ..feature_flags import project_controls_enabled
 from ..models import ControlBinding
 from ..services.control_bindings import ControlBindingsService
 
@@ -127,6 +129,8 @@ def _to_response(binding: ControlBinding) -> GetControlBindingResponse:
         target_id=binding.target_id,
         control_id=binding.control_id,
         enabled=binding.enabled,
+        step_names=binding.step_names,
+        step_name_regex=binding.step_name_regex,
         created_at=binding.created_at,
         updated_at=binding.updated_at,
     )
@@ -160,6 +164,8 @@ async def create_control_binding(
         target_id=request.target_id,
         control_id=request.control_id,
         enabled=request.enabled,
+        step_filter=validate_binding_write(request, enabled=request.enabled),
+        project_id=principal.project_id if project_controls_enabled(principal) else None,
     )
     await db.commit()
     await db.refresh(binding)
@@ -288,6 +294,7 @@ async def patch_control_binding_by_key(
         target_id=request.target_id,
         control_id=request.control_id,
         enabled=request.enabled,
+        step_filter=validate_binding_write(request, enabled=request.enabled),
     )
     await db.commit()
     return PatchControlBindingResponse(success=True, enabled=binding.enabled)
@@ -316,6 +323,7 @@ async def patch_control_binding(
         namespace_key=principal.namespace_key,
         binding_id=binding_id,
         enabled=request.enabled,
+        step_filter=validate_binding_write(request, enabled=request.enabled),
     )
     await db.commit()
     return PatchControlBindingResponse(success=True, enabled=binding.enabled)
@@ -371,6 +379,8 @@ async def upsert_control_binding_by_key(
         target_id=request.target_id,
         control_id=request.control_id,
         enabled=request.enabled,
+        step_filter=validate_binding_write(request, enabled=request.enabled),
+        project_id=principal.project_id if project_controls_enabled(principal) else None,
     )
     await db.commit()
     await db.refresh(binding)
