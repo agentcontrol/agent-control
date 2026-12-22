@@ -157,6 +157,16 @@ async def test_api_url_override_used(monkeypatch: pytest.MonkeyPatch) -> None:
     assert captured["endpoint_url"] == endpoint
 
 
+@pytest.mark.parametrize("api_url", ["", "   ", "\t\n"])
+def test_blank_api_url_falls_back_to_region(api_url: str) -> None:
+    config = CiscoAIDefenseConfig(api_url=api_url, region="eu")
+
+    assert config.api_url is None
+    assert config.endpoint_url == (
+        "https://eu.api.inspect.aidefense.security.cisco.com/api/v1/inspect/chat"
+    )
+
+
 def test_unapproved_endpoint_is_rejected_before_client_creation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

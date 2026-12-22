@@ -6,7 +6,7 @@ from types import MappingProxyType
 from typing import Any, Literal
 
 from agent_control_evaluators import EvaluatorConfig
-from pydantic import Field
+from pydantic import Field, field_validator
 
 AI_DEFENSE_API_KEY_ENV = "AI_DEFENSE_API_KEY"
 
@@ -45,6 +45,14 @@ class CiscoAIDefenseConfig(EvaluatorConfig):
     metadata: dict[str, Any] | None = None
     inspect_config: dict[str, Any] | None = None
     include_raw_response: bool = False
+
+    @field_validator("api_url", mode="before")
+    @classmethod
+    def blank_api_url_uses_region(cls, value: object) -> object:
+        """Treat blank endpoint overrides as unset for legacy compatibility."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @property
     def endpoint_url(self) -> str:
