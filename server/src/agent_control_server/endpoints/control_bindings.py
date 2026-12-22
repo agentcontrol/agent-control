@@ -29,6 +29,7 @@ from ..auth_framework.core import IdentityResolver
 from ..auth_framework.target_context import complete_target_context
 from ..db import AsyncSessionLocal, get_async_db
 from ..errors import APIValidationError, BadRequestError, ForbiddenError, NotFoundError
+from ..feature_flags import project_controls_enabled
 from ..models import ControlBinding
 from ..services.control_bindings import ControlBindingsService
 
@@ -160,6 +161,7 @@ async def create_control_binding(
         target_id=request.target_id,
         control_id=request.control_id,
         enabled=request.enabled,
+        project_id=principal.project_id if project_controls_enabled(principal) else None,
     )
     await db.commit()
     await db.refresh(binding)
@@ -371,6 +373,7 @@ async def upsert_control_binding_by_key(
         target_id=request.target_id,
         control_id=request.control_id,
         enabled=request.enabled,
+        project_id=principal.project_id if project_controls_enabled(principal) else None,
     )
     await db.commit()
     await db.refresh(binding)

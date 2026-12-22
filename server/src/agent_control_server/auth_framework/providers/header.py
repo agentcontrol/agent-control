@@ -7,8 +7,9 @@ level using the local API-key + session-cookie credential check from
 - ``ADMIN`` operations require an admin key (or admin session).
 - ``AUTHENTICATED`` operations require any valid credential.
 - ``PUBLIC`` operations are open.
-- When the underlying local credential layer is disabled, every
-  operation succeeds with a non-admin :class:`Principal`.
+- ``DENIED`` operations require authorization from another provider.
+- When the underlying local credential layer is disabled, allowed
+  operations succeed with a non-admin :class:`Principal`.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from typing import Any
 from fastapi import Request
 
 from ...auth import _validate_api_key
+from ...errors import ErrorCode, ForbiddenError
 from ...models import DEFAULT_NAMESPACE_KEY
 from ..core import Operation, Principal, RequestAuthorizer
 
@@ -29,6 +31,7 @@ class AccessLevel(Enum):
     PUBLIC = "public"
     AUTHENTICATED = "authenticated"
     ADMIN = "admin"
+    DENIED = "denied"
 
 
 # Single source of truth for the local-credential access policy. Adding
@@ -42,6 +45,10 @@ DEFAULT_OPERATION_ACCESS: dict[Operation, AccessLevel] = {
     Operation.CONTROLS_CREATE: AccessLevel.ADMIN,
     Operation.CONTROLS_UPDATE: AccessLevel.ADMIN,
     Operation.CONTROLS_DELETE: AccessLevel.ADMIN,
+    # Local credentials carry no project roles. Orbit authorizes these operations.
+    Operation.PROJECT_CONTROLS_CREATE: AccessLevel.DENIED,
+    Operation.PROJECT_CONTROLS_UPDATE: AccessLevel.DENIED,
+    Operation.PROJECT_CONTROLS_SHARE: AccessLevel.DENIED,
     Operation.POLICIES_READ: AccessLevel.AUTHENTICATED,
     Operation.POLICIES_CREATE: AccessLevel.ADMIN,
     Operation.POLICIES_UPDATE: AccessLevel.ADMIN,
@@ -86,6 +93,11 @@ class HeaderAuthProvider(RequestAuthorizer):
         access = self._operation_access.get(operation)
         if access is None:
             raise RuntimeError(f"No access level configured for operation {operation.value!r}")
+        if access is AccessLevel.DENIED:
+            raise ForbiddenError(
+                error_code=ErrorCode.AUTH_INSUFFICIENT_PRIVILEGES,
+                detail="The local authorization provider cannot authorize this operation.",
+            )
 
         namespace_key = self._resolve_namespace_key(request)
 

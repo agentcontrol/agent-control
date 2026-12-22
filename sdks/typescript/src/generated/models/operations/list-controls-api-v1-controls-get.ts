@@ -47,6 +47,7 @@ export type ListControlsApiV1ControlsGetRequest = {
    * When true, include direct agent associations, policy associations, and, when target filters are supplied, target bindings for each listed control.
    */
   includeAttachments?: boolean | undefined;
+  eligibleForTarget?: boolean | undefined;
   /**
    * Optional target_type filter applied to the returned controls and expanded target bindings. Only used when include_attachments=true.
    */
@@ -70,6 +71,7 @@ export type ListControlsApiV1ControlsGetRequest$Outbound = {
   execution?: string | null | undefined;
   tag?: string | null | undefined;
   include_attachments: boolean;
+  eligible_for_target: boolean;
   attachment_target_type?: string | null | undefined;
   attachment_target_id?: string | null | undefined;
 };
@@ -91,6 +93,7 @@ export const ListControlsApiV1ControlsGetRequest$outboundSchema: z.ZodMiniType<
     execution: z.optional(z.nullable(z.string())),
     tag: z.optional(z.nullable(z.string())),
     includeAttachments: z._default(z.boolean(), false),
+    eligibleForTarget: z._default(z.boolean(), false),
     attachmentTargetType: z.optional(z.nullable(z.string())),
     attachmentTargetId: z.optional(z.nullable(z.string())),
   }),
@@ -99,6 +102,7 @@ export const ListControlsApiV1ControlsGetRequest$outboundSchema: z.ZodMiniType<
       templateBacked: "template_backed",
       stepType: "step_type",
       includeAttachments: "include_attachments",
+      eligibleForTarget: "eligible_for_target",
       attachmentTargetType: "attachment_target_type",
       attachmentTargetId: "attachment_target_id",
     });

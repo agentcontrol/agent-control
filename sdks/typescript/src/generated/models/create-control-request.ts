@@ -3,6 +3,7 @@
  */
 
 import * as z from "zod/v4-mini";
+import { remap as remap$ } from "../lib/primitives.js";
 import { smartUnion } from "../types/smart-union.js";
 import {
   ControlDefinitionInput,
@@ -29,6 +30,10 @@ export type CreateControlRequest = {
    * Unique control name (letters, numbers, hyphens, underscores)
    */
   name: string;
+  /**
+   * Projects to share the new control with. Omit for an organization control.
+   */
+  projectIds?: Array<string> | null | undefined;
 };
 
 /** @internal */
@@ -51,19 +56,28 @@ export function dataToJSON(data: Data): string {
 export type CreateControlRequest$Outbound = {
   data: ControlDefinitionInput$Outbound | TemplateControlInput$Outbound;
   name: string;
+  project_ids?: Array<string> | null | undefined;
 };
 
 /** @internal */
 export const CreateControlRequest$outboundSchema: z.ZodMiniType<
   CreateControlRequest$Outbound,
   CreateControlRequest
-> = z.object({
-  data: smartUnion([
-    ControlDefinitionInput$outboundSchema,
-    TemplateControlInput$outboundSchema,
-  ]),
-  name: z.string(),
-});
+> = z.pipe(
+  z.object({
+    data: smartUnion([
+      ControlDefinitionInput$outboundSchema,
+      TemplateControlInput$outboundSchema,
+    ]),
+    name: z.string(),
+    projectIds: z.optional(z.nullable(z.array(z.string()))),
+  }),
+  z.transform((v) => {
+    return remap$(v, {
+      projectIds: "project_ids",
+    });
+  }),
+);
 
 export function createControlRequestToJSON(
   createControlRequest: CreateControlRequest,

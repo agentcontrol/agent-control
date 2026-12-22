@@ -107,6 +107,8 @@ async function $do(
   const path = pathToFunc("/api/v1/controls/{control_id}/versions")(pathParams);
 
   const query = encodeFormQuery({
+    "attachment_target_id": payload.attachment_target_id,
+    "attachment_target_type": payload.attachment_target_type,
     "cursor": payload.cursor,
     "limit": payload.limit,
   });

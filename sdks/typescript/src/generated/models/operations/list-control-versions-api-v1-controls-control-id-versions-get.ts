@@ -12,6 +12,14 @@ export type ListControlVersionsApiV1ControlsControlIdVersionsGetRequest = {
    */
   cursor?: number | null | undefined;
   limit?: number | undefined;
+  /**
+   * Stream target type
+   */
+  attachmentTargetType?: string | null | undefined;
+  /**
+   * Stream target ID
+   */
+  attachmentTargetId?: string | null | undefined;
 };
 
 /** @internal */
@@ -20,6 +28,8 @@ export type ListControlVersionsApiV1ControlsControlIdVersionsGetRequest$Outbound
     control_id: number;
     cursor?: number | null | undefined;
     limit: number;
+    attachment_target_type?: string | null | undefined;
+    attachment_target_id?: string | null | undefined;
   };
 
 /** @internal */
@@ -32,10 +42,14 @@ export const ListControlVersionsApiV1ControlsControlIdVersionsGetRequest$outboun
       controlId: z.int(),
       cursor: z.optional(z.nullable(z.int())),
       limit: z._default(z.int(), 20),
+      attachmentTargetType: z.optional(z.nullable(z.string())),
+      attachmentTargetId: z.optional(z.nullable(z.string())),
     }),
     z.transform((v) => {
       return remap$(v, {
         controlId: "control_id",
+        attachmentTargetType: "attachment_target_type",
+        attachmentTargetId: "attachment_target_id",
       });
     }),
   );

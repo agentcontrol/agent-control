@@ -16,6 +16,7 @@ export * from "./get-agent-policy-api-v1-agents-agent-name-policy-get.js";
 export * from "./get-control-api-v1-controls-control-id-get.js";
 export * from "./get-control-binding-api-v1-control-bindings-binding-id-get.js";
 export * from "./get-control-data-api-v1-controls-control-id-data-get.js";
+export * from "./get-control-projects-api-v1-controls-control-id-projects-get.js";
 export * from "./get-control-stats-api-v1-observability-stats-controls-control-id-get.js";
 export * from "./get-control-version-api-v1-controls-control-id-versions-version-num-get.js";
 export * from "./get-stats-api-v1-observability-stats-get.js";
@@ -35,3 +36,4 @@ export * from "./remove-all-agent-policies-api-v1-agents-agent-name-policies-del
 export * from "./remove-control-from-policy-api-v1-policies-policy-id-controls-control-id-delete.js";
 export * from "./set-agent-policy-api-v1-agents-agent-name-policy-policy-id-post.js";
 export * from "./set-control-data-api-v1-controls-control-id-data-put.js";
+export * from "./update-control-projects-api-v1-controls-control-id-projects-put.js";

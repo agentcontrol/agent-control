@@ -147,6 +147,25 @@ async def test_header_provider_public_returns_default_namespace():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation",
+    [
+        Operation.PROJECT_CONTROLS_CREATE,
+        Operation.PROJECT_CONTROLS_UPDATE,
+        Operation.PROJECT_CONTROLS_SHARE,
+    ],
+)
+async def test_header_provider_denies_project_operations(operation: Operation) -> None:
+    provider = HeaderAuthProvider()
+
+    with (
+        patch("agent_control_server.auth.auth_settings.api_key_enabled", False),
+        pytest.raises(ForbiddenError),
+    ):
+        await provider.authorize(_build_request(), operation)
+
+
+@pytest.mark.asyncio
 async def test_header_provider_authenticated_calls_local_validator():
     provider = HeaderAuthProvider()
     expected_client = MagicMock(is_admin=False, key_id="abc12345")
