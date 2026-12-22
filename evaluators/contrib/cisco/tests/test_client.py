@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-
 from agent_control_evaluator_cisco.ai_defense.client import (
     AIDefenseClient,
     build_endpoint,
@@ -14,7 +13,9 @@ from agent_control_evaluator_cisco.ai_defense.client import (
 
 
 @pytest.mark.asyncio
-async def test_chat_inspect_happy_path_builds_headers_and_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_chat_inspect_happy_path_builds_headers_and_payload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     captured: dict[str, Any] = {}
 
     class FakeResponse:
@@ -32,10 +33,17 @@ async def test_chat_inspect_happy_path_builds_headers_and_payload(monkeypatch: p
             captured["timeout"] = kwargs.get("timeout")
             self.is_closed = False
 
-        async def post(self, url: str, json: dict[str, Any], headers: dict[str, str]):
+        async def post(
+            self,
+            url: str,
+            json: dict[str, Any],
+            headers: dict[str, str],
+            **kwargs: Any,
+        ):
             captured["url"] = url
             captured["json"] = json
             captured["headers"] = headers
+            captured["follow_redirects"] = kwargs.get("follow_redirects")
             return FakeResponse({"ok": True, "is_safe": True})
 
         async def aclose(self) -> None:
@@ -61,6 +69,7 @@ async def test_chat_inspect_happy_path_builds_headers_and_payload(monkeypatch: p
 
     assert data["ok"] is True
     assert captured["url"] == "https://example.test/api/v1/inspect/chat"
+    assert captured["follow_redirects"] is False
     assert captured["timeout"] == 7.5
     # Headers
     assert captured["headers"]["X-Cisco-AI-Defense-API-Key"] == "k"
@@ -127,7 +136,11 @@ async def test_chat_inspect_http_error_propagates(monkeypatch: pytest.MonkeyPatc
     from agent_control_evaluator_cisco.ai_defense import client as client_mod
 
     # Patch AsyncClient and also patch the exception class to a stable local one
-    monkeypatch.setattr(client_mod, "httpx", SimpleNamespace(AsyncClient=FakeAsyncClient, HTTPStatusError=FakeHTTPError))
+    monkeypatch.setattr(
+        client_mod,
+        "httpx",
+        SimpleNamespace(AsyncClient=FakeAsyncClient, HTTPStatusError=FakeHTTPError),
+    )
 
     c = AIDefenseClient(api_key="k", endpoint_url="https://x/api/v1/inspect/chat", timeout_s=5)
 
@@ -170,7 +183,9 @@ async def test_get_client_lifecycle_create_reuse_recreate(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
-async def test_aclose_closes_when_open_and_noops_when_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_aclose_closes_when_open_and_noops_when_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     class FakeAsyncClient:
         def __init__(self):
             self.is_closed = False
@@ -198,7 +213,9 @@ def test_build_endpoint_trailing_slash() -> None:
 
 
 @pytest.mark.asyncio
-async def test_importerror_path_disables_httpx_and_get_client_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_importerror_path_disables_httpx_and_get_client_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # Ensure a clean reimport of the client module with ImportError for httpx
     monkeypatch.setitem(sys.modules, "httpx", None)
 

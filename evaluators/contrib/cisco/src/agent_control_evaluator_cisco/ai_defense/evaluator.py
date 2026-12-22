@@ -12,8 +12,8 @@ from agent_control_evaluators import (
 )
 from agent_control_models import EvaluatorResult
 
-from .client import AI_DEFENSE_HTTPX_AVAILABLE, REGION_BASE_URLS, AIDefenseClient, build_endpoint
-from .config import CiscoAIDefenseConfig
+from .client import AI_DEFENSE_HTTPX_AVAILABLE, AIDefenseClient
+from .config import AI_DEFENSE_API_KEY_ENV, CiscoAIDefenseConfig
 
 
 def _resolve_package_version() -> str:
@@ -27,11 +27,12 @@ def _resolve_package_version() -> str:
 _PACKAGE_VERSION = _resolve_package_version()
 
 
-def _load_api_key(env_name: str) -> str:
-    key = os.getenv(env_name)
+def _load_api_key() -> str:
+    key = os.getenv(AI_DEFENSE_API_KEY_ENV)
     if not key:
         raise RuntimeError(
-            f"Missing Cisco AI Defense API key in env '{env_name}'. Set it on the server."
+            f"Missing Cisco AI Defense API key in env '{AI_DEFENSE_API_KEY_ENV}'. "
+            "Set it on the server."
         )
     return key
 
@@ -127,22 +128,15 @@ class CiscoAIDefenseEvaluator(Evaluator[CiscoAIDefenseConfig]):
     def __init__(self, config: CiscoAIDefenseConfig) -> None:
         self.config = config
 
-        # Validate and resolve configuration eagerly to avoid per-call work.
-        # API key
+        # Resolve the endpoint policy before constructing an HTTP client.
+        endpoint_url = self.config.endpoint_url
+
+        # Always use the evaluator process's fixed credential setting.
         try:
-            api_key = _load_api_key(self.config.api_key_env)
+            api_key = _load_api_key()
         except RuntimeError as e:
-            # Fail fast during construction so misconfiguration is caught early.
             raise ValueError(str(e)) from e
 
-        # Endpoint
-        if self.config.api_url:
-            endpoint_url = self.config.api_url
-        else:
-            base_url = REGION_BASE_URLS.get(self.config.region or "us", REGION_BASE_URLS["us"])
-            endpoint_url = build_endpoint(base_url)
-
-        # Timeout
         timeout_s = float(self.config.timeout_ms) / 1000.0
 
         # Create a single client instance for reuse.

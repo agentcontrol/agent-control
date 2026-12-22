@@ -44,11 +44,10 @@ export AI_DEFENSE_API_KEY="<your_key>"
 
 Evaluator config fields (all optional unless stated):
 
-- `api_key_env: str = "AI_DEFENSE_API_KEY"`
 - `region: "us" | "ap" | "eu" | None = "us"` (ignored if `api_url` set)
-- `api_url: str | None = None` (full endpoint override; e.g., `https://us.../api/v1/inspect/chat`)
+- `api_url: str | None = None` (if set, must be an exact regional HTTPS Chat Inspection endpoint listed below)
 - `timeout_ms: int = 15000`
-- `on_error: "allow" | "deny" = "allow"` (fail-open or fail-closed on transport/response errors)
+- `on_error: "allow" | "deny" = "allow"` (the evaluator's fallback match decision on transport/response errors; see the engine behavior below)
 - `payload_field: "input" | "output" | None = None`
   - When set, synthesizes a single message from that field; `input` → `role=user`, `output` → `role=assistant`.
 - `messages_strategy: "single" | "history" = "history"`
@@ -56,6 +55,15 @@ Evaluator config fields (all optional unless stated):
 - `metadata: dict[str, Any] | None = None` (forwarded to API per OpenAPI spec)
 - `inspect_config: dict[str, Any] | None = None` (forwarded to API per OpenAPI spec)
 - `include_raw_response: bool = false` (when true, includes the full provider response under `metadata.raw`)
+
+The evaluator always reads `AI_DEFENSE_API_KEY` from its process environment. A legacy `api_key_env`
+setting is ignored. The evaluator validates `api_url` against the regional endpoint allowlist before
+creating an HTTP client, and inspection requests do not follow redirects. An invalid URL is rejected
+when that Cisco control is evaluated, without affecting unrelated controls during control loading.
+An empty or whitespace-only `api_url` is treated as unset, so the configured `region` is used.
+
+The supported regions are US, AP, and EU, with endpoints listed at the end of this document. Other
+regions and custom endpoints are not supported by this evaluator.
 
 ## Available Evaluators
 
@@ -67,7 +75,7 @@ Behavior mapping:
 
 - `is_safe == false` → `EvaluatorResult.matched = true` (e.g., a `deny` action will block)
 - `is_safe == true` → `matched = false`
-- Errors or invalid responses → `matched = (on_error == "deny")`; error details in `metadata` (no `error` field is set; engine honors `matched` per `on_error`)
+- Errors or invalid responses → `matched = (on_error == "deny")`; error details are included in the result. With `on_error: "allow"`, the evaluator returns `matched = false` and sets the `error` field. The engine treats an error from a `deny` control as fail-closed, so that control can still block the request. With `on_error: "deny"`, the evaluator returns `matched = true` without setting `error`.
 
 ## Minimal server control configuration
 
@@ -84,7 +92,6 @@ Example using `messages_strategy: "history"` (for inputs that already have a `me
     "evaluator": {
       "name": "cisco.ai_defense",
       "config": {
-        "api_key_env": "AI_DEFENSE_API_KEY",
         "region": "us",
         "timeout_ms": 15000,
         "on_error": "allow",
@@ -108,7 +115,6 @@ Example using `messages_strategy: "history"` (for inputs that already have a `me
     "evaluator": {
       "name": "cisco.ai_defense",
       "config": {
-        "api_key_env": "AI_DEFENSE_API_KEY",
         "region": "us",
         "timeout_ms": 15000,
         "on_error": "allow",
@@ -159,10 +165,11 @@ asyncio.run(main())
 
 - Auth header: `X-Cisco-AI-Defense-API-Key: <AI_DEFENSE_API_KEY>`
 - Regions and endpoint path follow the Cisco AI Defense API spec
-- For custom deployments, set `api_url` to the full Chat Inspection endpoint.
-- The evaluator validates the API key at construction and raises if missing.
+- `api_url` can only select one of the supported regional Chat Inspection endpoints listed below. A blank value falls back to `region`.
+- The evaluator reads `AI_DEFENSE_API_KEY` from the process environment and raises if it is missing. Existing `api_key_env` settings are ignored; configure `AI_DEFENSE_API_KEY` in each process that evaluates this control.
 - `is_available()` returns false if `httpx` is not installed; discovery will skip registration.
 - `messages_strategy: "history"` forwards the full message array when present; consider `messages_strategy: "single"` if payload size is a concern.
+- An unsupported endpoint or missing `AI_DEFENSE_API_KEY` causes evaluation to error. A `deny` control fails closed on that error and blocks the request.
 
 ## Documentation
 
